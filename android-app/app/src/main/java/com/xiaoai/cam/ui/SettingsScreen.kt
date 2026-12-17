@@ -154,7 +154,7 @@ fun SettingsScreen(
 
         // 1. 认证与安全设置
         GlowCard(modifier = Modifier.fillMaxWidth()) {
-            SectionHeader(icon = Icons.Default.Security, title = "安全认证设置（默认 847874）", accent = NeonCyan)
+            SectionHeader(icon = Icons.Default.Security, title = "安全认证设置（默认 123456）", accent = NeonCyan)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = localSecret,

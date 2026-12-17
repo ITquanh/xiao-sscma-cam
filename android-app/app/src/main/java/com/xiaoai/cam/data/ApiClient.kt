@@ -83,7 +83,7 @@ class ApiClient(private val prefs: SecurePrefs) {
                 val obj = gson.fromJson(body, JsonObject::class.java)
                 if (!r.isSuccessful || obj.get("ok")?.asBoolean != true) {
                     val sec = obj.get("lockedSec")?.asInt ?: 0
-                    val msg = if (sec > 0) "口令错误过多，锁定 ${sec}s" else "认证失败（请检查口令，初始 847874）"
+                    val msg = if (sec > 0) "口令错误过多，锁定 ${sec}s" else "认证失败（请检查口令，初始 123456）"
                     return@withContext Result.failure(IOException(msg))
                 }
                 obj

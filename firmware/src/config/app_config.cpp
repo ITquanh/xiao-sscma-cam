@@ -64,7 +64,7 @@ bool ConfigManager::begin() {
         }
         if (!authPref.isKey("passkey")) {
             uint32_t pin = strtoul(INITIAL_AUTH_PIN, nullptr, 10);
-            if (pin > 999999) pin = 847874;
+            if (pin > 999999) pin = 123456;
             authPref.putUInt("passkey", pin);
         }
         authPref.end();
@@ -302,9 +302,9 @@ bool ConfigManager::setAuthSecret(const String& secret) {
 
 uint32_t ConfigManager::getBlePasskey() {
     Preferences pref;
-    uint32_t pin = 847874;
+    uint32_t pin = 123456;
     if (pref.begin(kAuthNamespace, true)) {
-        pin = pref.getUInt("passkey", 847874);
+        pin = pref.getUInt("passkey", 123456);
         pref.end();
     }
     return pin;

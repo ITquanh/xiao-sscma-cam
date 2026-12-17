@@ -90,7 +90,7 @@
    - **方法 B（浏览器免装软件）**：Chrome/Edge 打开 [ESP Web Tool](https://espressif.github.io/esptool-js/) → 连接串口 → Offset 填 **`0x0`** → 选择 `xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin` → 点击 **Program**。
 3. **安装并配对 Android App**：
    - 手机下载安装 `xiao-ai-cam-v1.0.0-android.apk`，授予蓝牙与麦克风权限。
-   - 打开 App 首页点击 **「蓝牙连接」**，选择 `XIAO-AI-Cam`，使用初始认证口令 **`847874`** 完成安全配对与 HMAC 认证（连上后建议在「设置」页修改口令）。
+   - 打开 App 首页点击 **「蓝牙连接」**，选择 `XIAO-AI-Cam`，使用初始认证口令 **`123456`** 完成安全配对与 HMAC 认证（连上后建议在「设置」页修改口令）。
 4. **蓝牙配网 & 开启 AI / 同声传译**：
    - 在 App **「设置」** 填入家庭 2.4GHz Wi-Fi 名称和密码，点 **「通过蓝牙直接配网」**，联网后设备局域网 IP 会自动同步到首页。
    - **企业微信原图告警**：在「设置」填入你自己的企业微信群机器人 Webhook URL 并保存。

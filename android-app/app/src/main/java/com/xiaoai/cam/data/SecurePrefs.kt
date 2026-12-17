@@ -29,7 +29,7 @@ class SecurePrefs(context: Context) {
         set(value) = prefs.edit().putString("device_ip", value.trim()).apply()
 
     var authSecret: String
-        get() = prefs.getString("auth_secret", "847874") ?: "847874"
+        get() = prefs.getString("auth_secret", "123456") ?: "123456"
         set(value) = prefs.edit().putString("auth_secret", value.trim()).apply()
 
     var sessionToken: String

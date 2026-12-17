@@ -7,14 +7,14 @@
 
 void test_auth_hmac_and_lockout() {
     AuthManager auth;
-    auth.setSecret("847874");
+    auth.setSecret("123456");
 
     uint64_t t = 10000;
     std::string nonce = auth.issueChallenge(t);
     TEST_ASSERT_EQUAL(32, nonce.size());
 
     // Valid HMAC login
-    std::string mac = AuthManager::hmacSha256Hex("847874", nonce);
+    std::string mac = AuthManager::hmacSha256Hex("123456", nonce);
     TEST_ASSERT_EQUAL(64, mac.size());
     std::string tok = auth.loginWithHmac(nonce, mac, t + 100);
     TEST_ASSERT_FALSE(tok.empty());

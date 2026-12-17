@@ -90,7 +90,7 @@ Ready-to-use binaries are published on [**GitHub Releases v1.0.0**](https://gith
    - **Option B (Browser Web Flasher)** — open [ESP Web Tool](https://espressif.github.io/esptool-js/) in Chrome/Edge → connect serial port → set offset **`0x0`** → select `xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin` → click **Program**.
 3. **Install & Pair the Android App**:
    - Install `xiao-ai-cam-v1.0.0-android.apk` and grant Bluetooth & Microphone permissions.
-   - Tap **BLE Connect** on the Home tab, pick `XIAO-AI-Cam`, and authenticate with the initial PIN **`847874`** (you can change the PIN anytime in Settings).
+   - Tap **BLE Connect** on the Home tab, pick `XIAO-AI-Cam`, and authenticate with the initial PIN **`123456`** (you can change the PIN anytime in Settings).
 4. **Provision Wi-Fi & Enable AI / Live Interpreter**:
    - Open **Settings**, enter your 2.4GHz Wi-Fi SSID/password, and tap **Provision via BLE**. Once connected, the device's LAN IP syncs to the Home tab automatically.
    - **WeChat Work Alerts**: Paste your own WeChat Work robot webhook URL in Settings.

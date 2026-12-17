@@ -10,8 +10,8 @@ class CryptoAndSpeechTest {
         val rfc = CryptoUtils.hmacSha256Hex("Jefe", "what do ya want for nothing?")
         assertEquals("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", rfc)
 
-        // Device initial pin 847874
-        val mac = CryptoUtils.hmacSha256Hex("847874", "0123456789abcdef0123456789abcdef")
+        // Device initial pin 123456
+        val mac = CryptoUtils.hmacSha256Hex("123456", "0123456789abcdef0123456789abcdef")
         assertEquals(64, mac.length)
     }
 

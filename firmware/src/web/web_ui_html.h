@@ -32,7 +32,7 @@ audio{width:100%;margin-top:6px}
 
   <div id="loginBox" class="card">
     <h2>安全认证登录（HMAC-SHA256）</h2>
-    <input id="pin" type="password" placeholder="输入设备认证口令（初始 847874）" value="">
+    <input id="pin" type="password" placeholder="输入设备认证口令（初始 123456）" value="">
     <button onclick="doLogin()">登录</button>
     <div id="loginErr" style="color:var(--err);font-size:13px;margin-top:6px"></div>
   </div>

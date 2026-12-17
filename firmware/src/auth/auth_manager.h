@@ -45,7 +45,7 @@ public:
     static std::string randomHex(size_t numBytes);
 
 private:
-    std::string secret_ = "847874";
+    std::string secret_ = "123456";
     std::vector<PendingChallenge> challenges_;
     std::vector<AuthSession> sessions_;
     uint8_t failCount_ = 0;

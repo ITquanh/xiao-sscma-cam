@@ -111,7 +111,7 @@ void PowerManager::startApPortal() {
     WiFi.mode(WIFI_AP);
     String pass = g_config.getAuthSecret();
     if (pass.length() < 8) {
-        pass = pass + "00";  // WPA2-PSK minimum 8 chars (e.g. 84787400)
+        pass = pass + "00";  // WPA2-PSK minimum 8 chars (e.g. 12345600)
     }
     bool ok = WiFi.softAP(DEFAULT_AP_SSID, pass.c_str());
     if (ok) esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
