@@ -73,16 +73,20 @@
 
 所有预编译安装包均已托管在 [**GitHub Releases v1.0.0**](https://github.com/ITquanh/xiao-sscma-cam/releases/tag/v1.0.0)（100% 纯净无内置个人密钥）：
 
-| 文件名 | 用途说明 | 直接下载 |
+> **💡 两个固件怎么选？（只需二选一，不要两个都刷！）**
+> - **首次用 USB 烧录（推荐大多数人）** → 只下载 **`full-merged-0x0.bin`**，一条命令从 `0x0` **一次性烧录完成**（已合并 Bootloader + 8MB 分区表 + 主程序），**不用管 `ota-firmware.bin`**。
+> - **以后不插线升级新版本** → 才需要下载 **`ota-firmware.bin`**，直接在手机 App「设置 → Wi-Fi OTA 无线升级」里选中该文件无线升级（OTA 只能刷纯应用固件，不能传 `full-merged-0x0.bin`）。
+
+| 文件名 | 适用场景 | 直接下载 |
 | :--- | :--- | :---: |
 | **`xiao-ai-cam-v1.0.0-android.apk`** | Android 配套 App 安装包（Android 8.0+，手机直接安装） | [⬇️ 下载 APK](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-android.apk) |
-| **`xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin`** | **ESP32-S3 首次 USB 全量刷机包**（含 Bootloader + 8MB 分区表 + 主固件，偏移 `0x0`） | [⬇️ 下载全量固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin) |
-| **`xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin`** | **ESP32-S3 OTA 无线升级固件**（在 App「设置 → Wi-Fi OTA」直接选择文件热升级） | [⬇️ 下载 OTA 固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin) |
+| **`xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin`** | **✅ 首次 USB 一次性全量烧录包**（含 Bootloader + 8MB 分区表 + 主固件，偏移 `0x0` 一次搞定） | [⬇️ 下载全量固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin) |
+| **`xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin`** | **📶 后续免插线 OTA 升级包**（仅用于 App 内「设置 → Wi-Fi OTA 无线升级」，首次刷机不需要） | [⬇️ 下载 OTA 固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin) |
 
 ### 🧭 4 步快速上手指南（免编译）
 
 1. **硬件准备**：Seeed Studio **XIAO ESP32S3 Sense**（插好摄像头排线、外置 IPEX Wi-Fi/BLE 天线和 FAT32 格式 microSD 卡），用 USB-C 数据线连接电脑。
-2. **一键刷入固件**（二选一）：
+2. **一次性刷入全量固件**（二选一，只需 `full-merged-0x0.bin`）：
    - **方法 A（命令行 `esptool`）**：将全量固件烧录到 `0x0`（串口号按实际替换，如 `COM3` 或 `/dev/ttyACM0`）：
      ```bash
      esptool --chip esp32s3 --port COM3 --baud 460800 --after hard-reset write-flash 0x0 xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin
@@ -95,7 +99,8 @@
    - 在 App **「设置」** 填入家庭 2.4GHz Wi-Fi 名称和密码，点 **「通过蓝牙直接配网」**，联网后设备局域网 IP 会自动同步到首页。
    - **企业微信原图告警**：在「设置」填入你自己的企业微信群机器人 Webhook URL 并保存。
    - **实时有声同声传译**：在「设置 → 语音转写与翻译 API」填入你自己的阿里云百炼 `sk-...`（推荐 `fun-asr-realtime` + 免费额度翻译模型）或硅基流动 API Key，切到 **「同译」** 页即可体验面对面中/英/日/韩实时语音同传。
-   - **后续无线升级**：在「设置 → Wi-Fi OTA 无线升级」选择 `xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin` 即可免插线升级。
+5. **后续如何免插线 OTA 升级（使用 `ota-firmware.bin`）**：
+   - 手机下载新版 `*-ota-firmware.bin` → 确保 App 已通过局域网 Wi-Fi 连上设备 → 打开 App **「设置」** 滑到底部 → 点击 **「选择本地 firmware.bin 开始无线 OTA」** → 选中 `*-ota-firmware.bin` 等待上传完成，设备自动重启即升级成功（原有 Wi-Fi 和配置全部保留）。
 
 ---
 

@@ -73,16 +73,20 @@
 
 Ready-to-use binaries are published on [**GitHub Releases v1.0.0**](https://github.com/ITquanh/xiao-sscma-cam/releases/tag/v1.0.0) (100% sanitized, zero personal credentials included):
 
-| Asset | Purpose | Download |
+> **💡 Which `.bin` file should I pick? (Pick ONLY ONE — do NOT flash both!)**
+> - **First-time USB flash (Recommended for almost everyone)** → Download ONLY **`full-merged-0x0.bin`** and flash it once at offset `0x0` (contains Bootloader + 8MB Partition Table + App in a single file). Ignore `ota-firmware.bin`.
+> - **Future wireless upgrades (No USB cable)** → Download **`ota-firmware.bin`** and upload it inside the App under `Settings → Wi-Fi OTA` (OTA only accepts the app-only binary, not the merged `0x0` image).
+
+| Asset | When to Use | Download |
 | :--- | :--- | :---: |
 | **`xiao-ai-cam-v1.0.0-android.apk`** | Android Companion App (Android 8.0+, install directly on phone) | [⬇️ Download APK](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-android.apk) |
-| **`xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin`** | **ESP32-S3 First-Time Full USB Flash Image** (Bootloader + 8MB Partition Table + App at `0x0`) | [⬇️ Full Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin) |
-| **`xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin`** | **ESP32-S3 Wireless OTA App Image** (flash via App `Settings → Wi-Fi OTA` or `0x10000`) | [⬇️ OTA Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin) |
+| **`xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin`** | **✅ First-Time One-Shot USB Flash** (Bootloader + 8MB Partition Table + App at `0x0`) | [⬇️ Full Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin) |
+| **`xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin`** | **📶 Future Wireless OTA Update** (only for App `Settings → Wi-Fi OTA`, not needed for initial USB flash) | [⬇️ OTA Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin) |
 
 ### 🧭 4-Step User Guide (No Build Environment Needed)
 
 1. **Hardware Prep**: Attach the OV2640/OV3660 camera, external IPEX Wi-Fi/BLE antenna, and a FAT32 microSD card to your **Seeed XIAO ESP32S3 Sense**, then connect via USB-C.
-2. **Flash Firmware** (choose one):
+2. **One-Shot Full Flash** (choose one, using ONLY `full-merged-0x0.bin`):
    - **Option A (`esptool` CLI)** — flash the merged image to offset `0x0` (replace `COM3` with your port):
      ```bash
      esptool --chip esp32s3 --port COM3 --baud 460800 --after hard-reset write-flash 0x0 xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin
@@ -95,7 +99,8 @@ Ready-to-use binaries are published on [**GitHub Releases v1.0.0**](https://gith
    - Open **Settings**, enter your 2.4GHz Wi-Fi SSID/password, and tap **Provision via BLE**. Once connected, the device's LAN IP syncs to the Home tab automatically.
    - **WeChat Work Alerts**: Paste your own WeChat Work robot webhook URL in Settings.
    - **Real-Time Simultaneous Interpreter**: Paste your Alibaba Cloud DashScope (`sk-...`) or SiliconFlow API key in **Settings → ASR & Translation API**, then switch to the **Interpreter** tab for face-to-face ZH/EN/JA/KO live voice translation.
-   - **Future Wireless Updates**: Upload `xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin` directly from **Settings → Wi-Fi OTA**.
+5. **Future Wireless OTA Upgrades (using `ota-firmware.bin`)**:
+   - Download the new `*-ota-firmware.bin` onto your phone → connect the App over LAN Wi-Fi → scroll to the bottom of **Settings** → tap **Wi-Fi OTA Upgrade** and select `*-ota-firmware.bin`. The device will reboot automatically with all Wi-Fi/settings preserved.
 
 ---
 
