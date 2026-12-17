@@ -69,7 +69,37 @@
 
 ---
 
-## 🚀 快速开始
+## 📦 免编译成品一键下载（推荐小白直接上手）
+
+所有预编译安装包均已托管在 [**GitHub Releases v1.0.0**](https://github.com/ITquanh/xiao-sscma-cam/releases/tag/v1.0.0)（100% 纯净无内置个人密钥）：
+
+| 文件名 | 用途说明 | 直接下载 |
+| :--- | :--- | :---: |
+| **`xiao-ai-cam-v1.0.0-android.apk`** | Android 配套 App 安装包（Android 8.0+，手机直接安装） | [⬇️ 下载 APK](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-android.apk) |
+| **`xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin`** | **ESP32-S3 首次 USB 全量刷机包**（含 Bootloader + 8MB 分区表 + 主固件，偏移 `0x0`） | [⬇️ 下载全量固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin) |
+| **`xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin`** | **ESP32-S3 OTA 无线升级固件**（在 App「设置 → Wi-Fi OTA」直接选择文件热升级） | [⬇️ 下载 OTA 固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin) |
+
+### 🧭 4 步快速上手指南（免编译）
+
+1. **硬件准备**：Seeed Studio **XIAO ESP32S3 Sense**（插好摄像头排线、外置 IPEX Wi-Fi/BLE 天线和 FAT32 格式 microSD 卡），用 USB-C 数据线连接电脑。
+2. **一键刷入固件**（二选一）：
+   - **方法 A（命令行 `esptool`）**：将全量固件烧录到 `0x0`（串口号按实际替换，如 `COM3` 或 `/dev/ttyACM0`）：
+     ```bash
+     esptool --chip esp32s3 --port COM3 --baud 460800 --after hard-reset write-flash 0x0 xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin
+     ```
+   - **方法 B（浏览器免装软件）**：Chrome/Edge 打开 [ESP Web Tool](https://espressif.github.io/esptool-js/) → 连接串口 → Offset 填 **`0x0`** → 选择 `xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin` → 点击 **Program**。
+3. **安装并配对 Android App**：
+   - 手机下载安装 `xiao-ai-cam-v1.0.0-android.apk`，授予蓝牙与麦克风权限。
+   - 打开 App 首页点击 **「蓝牙连接」**，选择 `XIAO-AI-Cam`，使用初始认证口令 **`847874`** 完成安全配对与 HMAC 认证（连上后建议在「设置」页修改口令）。
+4. **蓝牙配网 & 开启 AI / 同声传译**：
+   - 在 App **「设置」** 填入家庭 2.4GHz Wi-Fi 名称和密码，点 **「通过蓝牙直接配网」**，联网后设备局域网 IP 会自动同步到首页。
+   - **企业微信原图告警**：在「设置」填入你自己的企业微信群机器人 Webhook URL 并保存。
+   - **实时有声同声传译**：在「设置 → 语音转写与翻译 API」填入你自己的阿里云百炼 `sk-...`（推荐 `fun-asr-realtime` + 免费额度翻译模型）或硅基流动 API Key，切到 **「同译」** 页即可体验面对面中/英/日/韩实时语音同传。
+   - **后续无线升级**：在「设置 → Wi-Fi OTA 无线升级」选择 `xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin` 即可免插线升级。
+
+---
+
+## 🛠️ 开发者源码编译
 
 ### 1. 固件编译与烧录（`firmware/`）
 - **硬件**：Seeed Studio **XIAO ESP32S3 Sense**（8 MB Flash `default_8MB.csv`，8 MB OPI PSRAM，摄像头 + PDM 麦克风 + microSD 卡）。

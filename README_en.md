@@ -69,7 +69,37 @@
 
 ---
 
-## 🚀 Quick Start
+## 📦 Prebuilt Binaries & One-Click Download (No Compilation Required)
+
+Ready-to-use binaries are published on [**GitHub Releases v1.0.0**](https://github.com/ITquanh/xiao-sscma-cam/releases/tag/v1.0.0) (100% sanitized, zero personal credentials included):
+
+| Asset | Purpose | Download |
+| :--- | :--- | :---: |
+| **`xiao-ai-cam-v1.0.0-android.apk`** | Android Companion App (Android 8.0+, install directly on phone) | [⬇️ Download APK](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-android.apk) |
+| **`xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin`** | **ESP32-S3 First-Time Full USB Flash Image** (Bootloader + 8MB Partition Table + App at `0x0`) | [⬇️ Full Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin) |
+| **`xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin`** | **ESP32-S3 Wireless OTA App Image** (flash via App `Settings → Wi-Fi OTA` or `0x10000`) | [⬇️ OTA Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin) |
+
+### 🧭 4-Step User Guide (No Build Environment Needed)
+
+1. **Hardware Prep**: Attach the OV2640/OV3660 camera, external IPEX Wi-Fi/BLE antenna, and a FAT32 microSD card to your **Seeed XIAO ESP32S3 Sense**, then connect via USB-C.
+2. **Flash Firmware** (choose one):
+   - **Option A (`esptool` CLI)** — flash the merged image to offset `0x0` (replace `COM3` with your port):
+     ```bash
+     esptool --chip esp32s3 --port COM3 --baud 460800 --after hard-reset write-flash 0x0 xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin
+     ```
+   - **Option B (Browser Web Flasher)** — open [ESP Web Tool](https://espressif.github.io/esptool-js/) in Chrome/Edge → connect serial port → set offset **`0x0`** → select `xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin` → click **Program**.
+3. **Install & Pair the Android App**:
+   - Install `xiao-ai-cam-v1.0.0-android.apk` and grant Bluetooth & Microphone permissions.
+   - Tap **BLE Connect** on the Home tab, pick `XIAO-AI-Cam`, and authenticate with the initial PIN **`847874`** (you can change the PIN anytime in Settings).
+4. **Provision Wi-Fi & Enable AI / Live Interpreter**:
+   - Open **Settings**, enter your 2.4GHz Wi-Fi SSID/password, and tap **Provision via BLE**. Once connected, the device's LAN IP syncs to the Home tab automatically.
+   - **WeChat Work Alerts**: Paste your own WeChat Work robot webhook URL in Settings.
+   - **Real-Time Simultaneous Interpreter**: Paste your Alibaba Cloud DashScope (`sk-...`) or SiliconFlow API key in **Settings → ASR & Translation API**, then switch to the **Interpreter** tab for face-to-face ZH/EN/JA/KO live voice translation.
+   - **Future Wireless Updates**: Upload `xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin` directly from **Settings → Wi-Fi OTA**.
+
+---
+
+## 🛠️ Build from Source
 
 ### 1. Firmware (`firmware/`)
 - **Hardware**: Seeed Studio **XIAO ESP32S3 Sense** (8 MB Flash `default_8MB.csv`, 8 MB OPI PSRAM, Camera + PDM Mic + microSD).
