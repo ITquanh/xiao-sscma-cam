@@ -25,9 +25,10 @@
 - **Synchronized Multi-Modal Capture & SRAM Protection**:
   - Simultaneously captures **HD JPEG photo + RIFF MJPEG AVI video + 16kHz PDM WAV audio** and pushes **HD images to WeChat Work** via 4KB chunked TLS (`WiFiClientSecure`).
   - **SD Card Loop-Overwrite Guard**: Automatically evicts oldest media while strictly protecting active recordings.
-  - **Concurrency Memory Guard**: Moves video frame and audio write buffers into 8MB OPI PSRAM with heap-watermark protection during TLS handshakes.
-- **Low-Latency Streaming & Security**:
-  - **UDP 50081 MJPEG Live Video** (frame-sequence skip + automatic TCP 82 fallback) with `320P / 480P / 640P` presets and real-time brightness/AE sliders.
+  - **Concurrency Memory Guard (v1.2.0 — +36KB Internal SRAM Reclaimed)**: Video, audio, UDP/FEC TX buffers, and the 3-slot live frame mailbox all reside in 8MB OPI PSRAM, keeping idle internal heap at **90–93KB**; non-test background WeChat TLS uploads automatically defer while live video is active to prevent LwIP buffer starvation.
+- **Anti-Stutter Real-Time Streaming (v1.2.0) & Security**:
+  - **Dual-Core 3-Slot PSRAM Mailbox + Raw LwIP UDP + 1-Packet XOR-FEC**: Dedicated Core-1 capture decoupled from zero-alloc Core-0 LwIP TX (`1200B` chunks, WMM `AC_VI` `IP_TOS=0xA0`) with per-frame XOR-FEC parity for **0-RTT single-packet loss recovery**. Android pairs a 2-slot reorder window, `RGB_565` async `CONFLATED` decoding, `WIFI_MODE_FULL_LOW_LATENCY` lock, and an **Auto / TCP / UDP+FEC** transport switcher (auto-promoting to coalesced low-latency Port 82 TCP under heavy burst loss).
+  - **2.4GHz Wi-Fi / BLE Coexistence**: Stretches connected BLE interval to 200–400ms (`latency=4`), suspends passive scans, and locks `ESP_COEX_PREFER_WIFI` during streaming to eliminate single-antenna RF jitter.
   - **BLE Secure Connections + HMAC-SHA256 Auth** (`NimBLE`, 6-digit passkey + replay-safe nonce) with BLE Wi-Fi provisioning and auto IP sync.
 
 ### 2. Real-Time Face-to-Face Simultaneous Interpreter (Android App)
@@ -59,11 +60,11 @@
 ┌─────────────────────────────────────────────┐          ┌──────────────────────────────────────────────┐
 │        Seeed XIAO ESP32S3 Sense (8MB)       │          │      Android App (Kotlin + Jetpack Compose)  │
 │                                             │  BLE 5.0 │                                              │
-│  OV2640/3660 Cam ──► SSCMA-Micro TFLite AI  │◄────────►│  BLE Secure + HMAC Auth & Wi-Fi Provisioning │
-│  I2S PDM Mic     ──► 16kHz WAV / Live PCM   │          │  UDP 50081 / TCP 82 Low-Latency Live Video   │
+│  OV2640/3660 Cam ──► SSCMA-Micro TFLite AI  │◄────────►│  BLE Secure + HMAC Auth & Low-Power Coex   │
+│  I2S PDM Mic     ──► 16kHz WAV / Live PCM   │          │  UDP+XOR-FEC / TCP 82 Smart Anti-Stutter   │
 │  microSD (SPI)   ──► Loop-Storage + AVI/JPG │ Wi-Fi LAN│  Gallery (Photos / AVI Videos / WAV Player)  │
-│  WeChat TLS Push ──► Chunked HD Image Alert │◄────────►│  Real-Time WS ASR + SSE Clause Interpreter   │
-│  SRAM Guard      ──► PSRAM Staging Buffers  │          │  Echo-Gated TTS Loudspeaker + Fullscreen UI  │
+│  WeChat TLS Push ──► Chunked Alert (Defer)  │◄────────►│  Real-Time WS ASR + SSE Clause Interpreter   │
+│  3-Slot Mailbox  ──► PSRAM Zero-Alloc + WMM │          │  Echo-Gated TTS Loudspeaker + Fullscreen UI  │
 └─────────────────────────────────────────────┘          └──────────────────────────────────────────────┘
 ```
 
