@@ -1220,10 +1220,14 @@ void WebPortal::handleOtaUploadData() {
             s_otaErr = "unauthorized";
             return;
         }
+        g_video.stopRecording();
+        s_udpActive = false;
         g_audio.stopRecording();
         g_sscma.unloadModel();  // Free CPU & PSRAM during OTA flash write
+        g_ble.setAdvertisingPaused(true);
         if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
             s_otaErr = Update.errorString();
+            g_ble.setAdvertisingPaused(false);
             Serial.printf("[OTA] Update.begin failed: %s\n", s_otaErr.c_str());
             return;
         }
@@ -1257,6 +1261,7 @@ void WebPortal::handleOtaUploadData() {
         }
     } else if (up.status == UPLOAD_FILE_ABORTED) {
         Update.abort();
+        g_ble.setAdvertisingPaused(false);
         s_otaOk = false;
         s_otaErr = "aborted";
     }

@@ -245,6 +245,7 @@ class ApiClient(private val prefs: SecurePrefs) {
 
     suspend fun uploadOtaFirmware(fileName: String, bytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
         try {
+            // Always ensure a fresh valid token before starting a multi-megabyte OTA upload
             if (prefs.sessionToken.isBlank()) {
                 val lg = login()
                 if (lg.isFailure) return@withContext Result.failure(lg.exceptionOrNull()!!)
@@ -253,15 +254,32 @@ class ApiClient(private val prefs: SecurePrefs) {
                 .writeTimeout(180, TimeUnit.SECONDS)
                 .readTimeout(180, TimeUnit.SECONDS)
                 .build()
-            val mp = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("firmware", fileName, bytes.toRequestBody("application/octet-stream".toMediaType()))
-                .build()
-            val req = Request.Builder().url("${baseUrl()}/api/ota").post(mp).build()
-            otaClient.newCall(req).execute().use { r ->
-                val text = r.body?.string() ?: ""
-                if (!r.isSuccessful) Result.failure(IOException("OTA 失败 HTTP ${r.code}: $text"))
-                else Result.success(text)
+
+            fun doUpload(): Pair<Int, String> {
+                val mp = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("firmware", fileName, bytes.toRequestBody("application/octet-stream".toMediaType()))
+                    .build()
+                val tok = prefs.sessionToken
+                val url = "${baseUrl()}/api/ota?token=$tok"
+                val req = Request.Builder().url(url).post(mp).build()
+                return otaClient.newCall(req).execute().use { r ->
+                    r.code to (r.body?.string() ?: "")
+                }
+            }
+
+            var (code, text) = doUpload()
+            if (code == 401 || (code == 400 && text.contains("unauthorized", ignoreCase = true))) {
+                val lg = login()
+                if (lg.isFailure) return@withContext Result.failure(lg.exceptionOrNull()!!)
+                val retry = doUpload()
+                code = retry.first
+                text = retry.second
+            }
+            if (code !in 200..299) {
+                Result.failure(IOException("OTA 失败 HTTP $code: $text"))
+            } else {
+                Result.success(text)
             }
         } catch (e: Exception) {
             Result.failure(e)
