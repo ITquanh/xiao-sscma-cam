@@ -35,9 +35,9 @@ static void applyLowLightIsp(sensor_t* s) {
     if (ae > 2) ae = 2;
     s->set_ae_level(s, ae);
 
-    // Auto Gain capped at 8x (prevents high-ISO color speckle noise)
+    // Auto Gain capped at 16x (keeps 15+ FPS in indoor night lighting without slow-shutter blur)
     s->set_gain_ctrl(s, 1);
-    s->set_gainceiling(s, GAINCEILING_8X);
+    s->set_gainceiling(s, GAINCEILING_16X);
 
     // Hardware defect-pixel cancellation (BPC/WPC), gamma lift, and lens shading correction
     s->set_bpc(s, 1);
@@ -285,9 +285,15 @@ bool CameraService::capturePreviewJpeg(std::vector<uint8_t>& outJpeg) {
     return ok && !outJpeg.empty();
 }
 
+void CameraService::setLiveQualityBias(int8_t bias) {
+    if (bias < -4) bias = -4;
+    if (bias > 12) bias = 12;
+    liveQualityBias_ = bias;
+}
+
 bool CameraService::withLiveJpegFrame(const std::function<bool(const uint8_t* data, size_t len)>& fn) {
     if (!initialized_ || !mutex_ || !fn) return false;
-    if (xSemaphoreTake(mutex_, pdMS_TO_TICKS(1500)) != pdTRUE) return false;
+    if (xSemaphoreTake(mutex_, pdMS_TO_TICKS(350)) != pdTRUE) return false;
 
     sensor_t* s = esp_camera_sensor_get();
     if (s) {
@@ -295,15 +301,18 @@ bool CameraService::withLiveJpegFrame(const std::function<bool(const uint8_t* da
         if (!g_video.isRecording()) {
             uint8_t mode = g_config.get().liveStreamMode;
             framesize_t wantSz = (mode == 2) ? FRAMESIZE_VGA : ((mode == 1) ? FRAMESIZE_HVGA : FRAMESIZE_QVGA);
-            // Compact JPEG quality keeps QVGA to 3-5KB (3-4 UDP packets -> near-zero packet loss!)
-            wantQ = (mode == 2) ? 15 : ((mode == 1) ? 18 : 20);
+            // Compact JPEG quality keeps QVGA 3-5KB, HVGA 6-10KB, VGA 10-16KB for fast Wi-Fi TX
+            wantQ = (mode == 2) ? 16 : ((mode == 1) ? 19 : 21);
+            wantQ += static_cast<int>(liveQualityBias_);
+            if (wantQ < 12) wantQ = 12;
+            if (wantQ > 32) wantQ = 32;
             if (currentSize_ != wantSz) {
                 s->set_framesize(s, wantSz);
                 currentSize_ = wantSz;
                 for (int i = 0; i < 2; ++i) {
                     camera_fb_t* warm = esp_camera_fb_get();
                     if (warm) esp_camera_fb_return(warm);
-                    delay(15);
+                    delay(10);
                 }
             }
         } else {

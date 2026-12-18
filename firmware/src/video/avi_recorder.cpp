@@ -124,7 +124,7 @@ bool AviRecorder::begin() {
         mutex_ = xSemaphoreCreateMutex();
     }
     if (!taskHandle_) {
-        xTaskCreatePinnedToCore(videoTaskEntry, "video_task", 8192, this, 1, &taskHandle_, 1);
+        xTaskCreatePinnedToCore(videoTaskEntry, "video_task", 5120, this, 1, &taskHandle_, 1);
     }
     return true;
 }

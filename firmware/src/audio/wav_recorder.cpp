@@ -88,7 +88,7 @@ bool WavRecorder::begin() {
     }
 
     initialized_ = true;
-    xTaskCreatePinnedToCore(audioTaskEntry, "audio_task", 8192, this, 2, &taskHandle_, 1);
+    xTaskCreatePinnedToCore(audioTaskEntry, "audio_task", 5120, this, 2, &taskHandle_, 1);
     Serial.printf("[AUDIO] PDM mic ready (CLK=GPIO%d DATA=GPIO%d 16kHz 16-bit)\n", PIN_MIC_CLK, PIN_MIC_DATA);
     return true;
 }

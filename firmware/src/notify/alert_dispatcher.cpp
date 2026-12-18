@@ -15,6 +15,7 @@
 #include "../config/app_config.h"
 #include "../power/power_manager.h"
 #include "../storage/sd_storage.h"
+#include "../web/web_portal.h"
 
 AlertDispatcher g_alerts;
 
@@ -74,7 +75,7 @@ bool AlertDispatcher::begin(const MqttCommandCallbacks& cbs) {
 
     queue_ = xQueueCreate(8, sizeof(AlertEvent));
     if (!queue_) return false;
-    xTaskCreatePinnedToCore(alertTaskEntry, "alert_task", 16384, this, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(alertTaskEntry, "alert_task", 10240, this, 1, nullptr, 0);
     return true;
 }
 
@@ -138,6 +139,15 @@ bool AlertDispatcher::dispatchNow(const AlertEvent& ev, String* detailOut) {
     if (!needNetwork) {
         if (detailOut) *detailOut = detail;
         return true;
+    }
+
+    // Defer heavy background TLS/HTTPS alert uploads while user is actively viewing live video
+    // so mbedTLS (~40KB SRAM + upstream Wi-Fi burst) never stalls live streaming.
+    if (!ev.isTest && g_web.isLiveStreaming()) {
+        uint32_t waitStart = millis();
+        while (g_web.isLiveStreaming() && (millis() - waitStart < 30000)) {
+            delay(150);
+        }
     }
 
     bool wifiWokenByUs = false;

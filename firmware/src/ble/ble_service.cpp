@@ -24,19 +24,28 @@ static String s_bleSessionToken;
 
 class XiaoServerCallbacks : public NimBLEServerCallbacks {
 public:
-    explicit XiaoServerCallbacks(volatile bool* connFlag, volatile bool* authedFlag)
-        : connFlag_(connFlag), authedFlag_(authedFlag) {}
+    XiaoServerCallbacks(volatile bool* connFlag, volatile bool* authedFlag, volatile uint16_t* connHandle, volatile int* advPauseCount)
+        : connFlag_(connFlag), authedFlag_(authedFlag), connHandle_(connHandle), advPauseCount_(advPauseCount) {}
 
-    void onConnect(NimBLEServer* pServer) override {
+    void onConnect(NimBLEServer* pServer, ble_gap_conn_desc* desc) override {
         *connFlag_ = true;
         *authedFlag_ = false;
+        if (desc) {
+            *connHandle_ = desc->conn_handle;
+            if (*advPauseCount_ > 0 && pServer) {
+                pServer->updateConnParams(desc->conn_handle, 160, 320, 4, 600);
+            }
+        }
         g_power.setBleConnected(true);
         Serial.println("[BLE] Client connected (awaiting Secure Connections + HMAC auth).");
     }
 
-    void onDisconnect(NimBLEServer* pServer) override {
+    void onDisconnect(NimBLEServer* pServer, ble_gap_conn_desc* desc) override {
+        (void)pServer;
+        (void)desc;
         *connFlag_ = false;
         *authedFlag_ = false;
+        *connHandle_ = 0xFFFF;
         g_power.setBleConnected(false);
         Serial.println("[BLE] Client disconnected.");
         if (!g_ble.isConnected()) {
@@ -65,6 +74,8 @@ public:
 private:
     volatile bool* connFlag_;
     volatile bool* authedFlag_;
+    volatile uint16_t* connHandle_;
+    volatile int* advPauseCount_;
 };
 
 class XiaoCmdCallbacks : public NimBLECharacteristicCallbacks {
@@ -119,7 +130,7 @@ bool BleService::begin(const BleActionCallbacks& cbs) {
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);
 
     s_server = NimBLEDevice::createServer();
-    s_server->setCallbacks(new XiaoServerCallbacks(&connected_, &connAuthed_));
+    s_server->setCallbacks(new XiaoServerCallbacks(&connected_, &connAuthed_, &connHandle_, &advPauseCount_));
 
     // Standard Device Information Service (0x180A)
     NimBLEService* dis = s_server->createService(NimBLEUUID((uint16_t)0x180A));
@@ -316,7 +327,7 @@ void BleService::handleCommandJson(const String& payload) {
 
 void BleService::runPresenceScanIfDue() {
     const auto& cfg = g_config.get();
-    if (!cfg.presenceDisarmEnabled || cfg.ownerBleTarget.isEmpty() || connected_) {
+    if (!cfg.presenceDisarmEnabled || cfg.ownerBleTarget.isEmpty() || connected_ || advPauseCount_ > 0) {
         return;
     }
     uint64_t now = millis();
@@ -378,19 +389,31 @@ void BleService::tick() {
 void BleService::setAdvertisingPaused(bool paused) {
     if (!started_) return;
     if (paused) {
-        advPauseCount_++;
-        if (!connected_) {
-            NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-            if (adv && adv->isAdvertising()) {
-                adv->stop();
+        int prev = advPauseCount_;
+        advPauseCount_ = prev + 1;
+        if (prev == 0) {
+            if (!connected_) {
+                NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+                if (adv && adv->isAdvertising()) {
+                    adv->stop();
+                }
+            } else if (s_server && connHandle_ != 0xFFFF) {
+                // Stretch BLE conn interval to 200-400ms with slave latency 4 (~1-2s between RF steals)
+                // so 2.4GHz antenna stays dedicated to Wi-Fi video/download streaming!
+                s_server->updateConnParams(connHandle_, 160, 320, 4, 600);
             }
         }
     } else {
         if (advPauseCount_ > 0) advPauseCount_--;
-        if (advPauseCount_ == 0 && !connected_) {
-            NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-            if (adv && !adv->isAdvertising()) {
-                adv->start();
+        if (advPauseCount_ == 0) {
+            if (!connected_) {
+                NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+                if (adv && !adv->isAdvertising()) {
+                    adv->start();
+                }
+            } else if (s_server && connHandle_ != 0xFFFF) {
+                // Restore responsive 30-60ms BLE control interval after streaming ends
+                s_server->updateConnParams(connHandle_, 24, 48, 0, 400);
             }
         }
     }

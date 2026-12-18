@@ -4,6 +4,7 @@
 #include "auth/auth_manager.h"
 #include "power/power_manager.h"
 #include "web/http_range.h"
+#include "web/udp_fec.h"
 
 void test_auth_hmac_and_lockout() {
     AuthManager auth;
@@ -109,6 +110,31 @@ void test_power_timer_logic() {
     TEST_ASSERT_FALSE(p.shouldAutoDisableWifiModeB(500000, 180));
 }
 
+void test_udp_fec_single_chunk_recovery() {
+    // 5237 bytes -> 5 chunks of 1200 bytes (last chunk = 437 bytes)
+    const size_t frameLen = 5237;
+    const size_t stride = UdpFec::kDefaultChunkPayload;
+    const size_t totalChunks = (frameLen + stride - 1) / stride;
+    uint8_t orig[frameLen];
+    for (size_t i = 0; i < frameLen; ++i) {
+        orig[i] = static_cast<uint8_t>((i * 73 + 19) & 0xFF);
+    }
+    uint8_t parity[stride];
+    UdpFec::computeParity(orig, frameLen, stride, parity);
+
+    // Verify recovery for EVERY possible single missing chunk (first, middle, and truncated last!)
+    for (size_t miss = 0; miss < totalChunks; ++miss) {
+        uint8_t rx[frameLen];
+        memcpy(rx, orig, frameLen);
+        size_t off = miss * stride;
+        size_t clen = (frameLen - off > stride) ? stride : (frameLen - off);
+        memset(rx + off, 0xAA, clen);  // corrupt missing chunk
+
+        TEST_ASSERT_TRUE(UdpFec::recoverSingleMissingChunk(rx, frameLen, stride, totalChunks, miss, parity));
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(orig, rx, frameLen);
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_auth_hmac_and_lockout);
@@ -116,5 +142,6 @@ int main() {
     RUN_TEST(test_post_processor_gesture_switch);
     RUN_TEST(test_http_byte_range_parser);
     RUN_TEST(test_power_timer_logic);
+    RUN_TEST(test_udp_fec_single_chunk_recovery);
     return UNITY_END();
 }

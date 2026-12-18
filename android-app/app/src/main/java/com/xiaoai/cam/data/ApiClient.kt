@@ -385,9 +385,27 @@ class ApiClient(private val prefs: SecurePrefs) {
                     if (lg.isFailure) return@withContext Result.failure(lg.exceptionOrNull()!!)
                 }
                 val tok = prefs.sessionToken
+                val lowLatencyFactory = object : javax.net.SocketFactory() {
+                    private val delegate = getDefault()
+                    private fun tune(s: java.net.Socket): java.net.Socket {
+                        try { s.tcpNoDelay = true } catch (_: Exception) {}
+                        try { s.receiveBufferSize = 65536 } catch (_: Exception) {}
+                        try { s.trafficClass = 0xA0 } catch (_: Exception) {} // DSCP CS5 / WMM AC_VI
+                        return s
+                    }
+                    override fun createSocket() = tune(delegate.createSocket())
+                    override fun createSocket(host: String, port: Int) = tune(delegate.createSocket(host, port))
+                    override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int) =
+                        tune(delegate.createSocket(host, port, localHost, localPort))
+                    override fun createSocket(host: java.net.InetAddress, port: Int) = tune(delegate.createSocket(host, port))
+                    override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress, localPort: Int) =
+                        tune(delegate.createSocket(address, port, localAddress, localPort))
+                }
                 val streamClient = OkHttpClient.Builder()
-                    .connectTimeout(5, TimeUnit.SECONDS)
-                    .readTimeout(8, TimeUnit.SECONDS)
+                    .socketFactory(lowLatencyFactory)
+                    .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+                    .connectTimeout(4, TimeUnit.SECONDS)
+                    .readTimeout(4, TimeUnit.SECONDS)
                     .build()
                 val rawIp = prefs.deviceIp.trim().removePrefix("http://").removeSuffix("/")
                 val url = "http://$rawIp:82/stream?token=$tok"

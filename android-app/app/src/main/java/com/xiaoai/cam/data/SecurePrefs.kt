@@ -40,6 +40,11 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString("ble_addr", "") ?: ""
         set(value) = prefs.edit().putString("ble_addr", value).apply()
 
+    // Live video transport preference: "AUTO" (UDP+FEC with auto TCP promotion), "TCP", or "UDP"
+    var liveTransportMode: String
+        get() = prefs.getString("live_transport_mode", "AUTO") ?: "AUTO"
+        set(value) = prefs.edit().putString("live_transport_mode", value).apply()
+
     // Speech-to-Text (ASR) & Translation settings
     var asrUrl: String
         get() = prefs.getString("asr_url", SpeechPreset.SILICONFLOW.asrUrl) ?: SpeechPreset.SILICONFLOW.asrUrl

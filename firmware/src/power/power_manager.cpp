@@ -198,6 +198,18 @@ void PowerManager::setAlertBusy(bool busy) {
     }
 }
 
+void PowerManager::setStreamingQoS(bool active) {
+    if (!wifiActive_) return;
+    esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+    // When BLE is disabled, disabling Wi-Fi modem sleep eliminates DTIM 100ms sawtooth latency completely;
+    // when BLE is enabled, ESP-IDF coexistence mandates WIFI_PS_MIN_MODEM so keep it legal.
+    if (active && !g_config.get().bleEnabled) {
+        esp_wifi_set_ps(WIFI_PS_NONE);
+    } else {
+        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    }
+}
+
 bool PowerManager::isStaConnected() const {
     return wifiActive_ && !apMode_ && (WiFi.status() == WL_CONNECTED);
 }

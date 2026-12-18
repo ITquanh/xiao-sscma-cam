@@ -35,12 +35,15 @@ public:
 
     void applyOrientation(bool vflip, bool hmirror);
     void applyImageTuning(int8_t brightness, int8_t aeLevel);
+    void setLiveQualityBias(int8_t bias);
+    int8_t liveQualityBias() const { return liveQualityBias_; }
 
 private:
     SemaphoreHandle_t mutex_ = nullptr;
     bool initialized_ = false;
     framesize_t currentSize_ = FRAMESIZE_SVGA;
     int currentQuality_ = -1;
+    volatile int8_t liveQualityBias_ = 0;
     uint8_t* rgbPsramBuf_ = nullptr;
     static constexpr size_t kRgbBufBytes = 320 * 240 * 2;  // enough for 240x240 or 320x240 RGB565
 };

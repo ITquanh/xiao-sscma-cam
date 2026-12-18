@@ -57,6 +57,7 @@ public:
     uint64_t msSinceHttpActivity() const;
     void setBleConnected(bool connected);
     void setAlertBusy(bool busy);
+    void setStreamingQoS(bool active);
 
     bool isTimerWakeup() const { return timerWakeup_; }
     bool isBootHoldAwake() const { return logic_.bootHoldStayAwake; }

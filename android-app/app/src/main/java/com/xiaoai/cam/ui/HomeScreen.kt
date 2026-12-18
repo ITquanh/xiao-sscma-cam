@@ -1,6 +1,10 @@
 package com.xiaoai.cam.ui
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.wifi.WifiManager
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,6 +39,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private fun decodeLiveFrame(bytes: ByteArray): ImageBitmap? {
+    val opts = BitmapFactory.Options().apply {
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}
+
 @Composable
 fun HomeScreen(
     prefs: SecurePrefs,
@@ -42,6 +54,7 @@ fun HomeScreen(
     imageLoader: ImageLoader,
     onRequestBlePermissions: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val bleConnected by ble.connected.collectAsState()
     val bleAuthed by ble.authed.collectAsState()
@@ -57,7 +70,9 @@ fun HomeScreen(
     var liveVideoOn by remember { mutableStateOf(false) }
     var liveFrame by remember { mutableStateOf<ImageBitmap?>(null) }
     var liveFps by remember { mutableStateOf(0f) }
-    var liveTransport by remember { mutableStateOf("UDP") }
+    var liveTransport by remember { mutableStateOf("UDP+FEC") }
+    var liveTransportMode by remember { mutableStateOf(prefs.liveTransportMode) }
+    var liveFecRecovered by remember { mutableStateOf(0) }
     var videoRecording by remember { mutableStateOf(false) }
     var videoRecElapsed by remember { mutableStateOf(0) }
     var videoRecBusy by remember { mutableStateOf(false) }
@@ -100,49 +115,197 @@ fun HomeScreen(
         }
     }
 
-    // Ultra-low-latency Live Video: UDP MJPEG (packet-loss frame skip) -> automatic fallback to Port 82 TCP MJPEG
-    LaunchedEffect(liveVideoOn) {
+    // Ultra-low-latency Live Video:
+    //   - Acquires Android WIFI_MODE_FULL_LOW_LATENCY lock + BLE LOW_POWER connection priority
+    //   - UDP+FEC (2-slot reorder window + 1-packet XOR-FEC zero-RTT recovery)
+    //   - Auto-promotes to decoupled Port 82 TCP MJPEG if burst packet loss > 25% or UDP is blocked
+    LaunchedEffect(liveVideoOn, liveTransportMode) {
         if (!liveVideoOn) {
             liveFps = 0f
+            liveFecRecovered = 0
             return@LaunchedEffect
         }
         prefs.deviceIp = ipInput
         var frameCount = 0
         var windowStart = System.currentTimeMillis()
-        var useUdp = true
+        var useUdp = (liveTransportMode != "TCP")
+        val allowAutoSwitchToTcp = (liveTransportMode == "AUTO")
+        var autoPromotedTcp = false
 
-        while (isActive && liveVideoOn) {
-            if (useUdp) {
-                var sock: java.net.DatagramSocket? = null
-                try {
-                    val rawIp = ipInput.trim().removePrefix("http://").removeSuffix("/")
-                    val espAddr = withContext(Dispatchers.IO) { java.net.InetAddress.getByName(rawIp) }
-                    val udpSock = java.net.DatagramSocket(0).apply {
-                        receiveBufferSize = 256 * 1024
-                        soTimeout = 400
+        val wifiLock = try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wm?.createWifiLock(mode, "XiaoCam:LiveVideo")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+            null
+        }
+        ble.setStreamingLowPower(true)
+
+        try {
+            while (isActive && liveVideoOn) {
+                if (useUdp) {
+                    var sock: java.net.DatagramSocket? = null
+                    var switchToTcp = false
+                    try {
+                        val rawIp = ipInput.trim().removePrefix("http://").removeSuffix("/")
+                        val espAddr = withContext(Dispatchers.IO) { java.net.InetAddress.getByName(rawIp) }
+                        val udpSock = java.net.DatagramSocket(0).apply {
+                            receiveBufferSize = 512 * 1024
+                            soTimeout = 350
+                            try { trafficClass = 0xA0 } catch (_: Exception) {}
+                        }
+                        sock = udpSock
+                        val startRes = api.setUdpVideoStream(true, udpSock.localPort)
+                        if (startRes.isFailure) {
+                            if (allowAutoSwitchToTcp) {
+                                switchToTcp = true
+                            } else {
+                                delay(300)
+                            }
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                liveTransport = "UDP+FEC"
+                                liveFecRecovered = 0
+                            }
+                            val outcome = withContext(Dispatchers.IO) {
+                                val frameChannel = kotlinx.coroutines.channels.Channel<Pair<ByteArray, Int>>(
+                                    capacity = kotlinx.coroutines.channels.Channel.CONFLATED
+                                )
+                                var anyDecoded = false
+                                val startedAt = System.currentTimeMillis()
+                                var lastFrameAt = startedAt
+
+                                val decoderJob = launch(Dispatchers.Default) {
+                                    for ((jpgBytes, fecCount) in frameChannel) {
+                                        val bmp = decodeLiveFrame(jpgBytes)
+                                        if (bmp != null) {
+                                            anyDecoded = true
+                                            lastFrameAt = System.currentTimeMillis()
+                                            frameCount++
+                                            val now = System.currentTimeMillis()
+                                            val elapsed = now - windowStart
+                                            val newFps = if (elapsed >= 800L) {
+                                                val f = frameCount * 1000f / elapsed
+                                                frameCount = 0
+                                                windowStart = now
+                                                f
+                                            } else null
+                                            withContext(Dispatchers.Main) {
+                                                liveFrame = bmp
+                                                liveFecRecovered = fecCount
+                                                if (newFps != null) liveFps = newFps
+                                            }
+                                        }
+                                    }
+                                }
+
+                                try {
+                                    val rxBuf = ByteArray(1536)
+                                    val dp = java.net.DatagramPacket(rxBuf, rxBuf.size)
+                                    val pingBytes = "PING".toByteArray()
+                                    val pingDp = java.net.DatagramPacket(pingBytes, pingBytes.size, espAddr, 50081)
+                                    // Prime LAN return path immediately
+                                    try { udpSock.send(pingDp) } catch (_: Exception) {}
+
+                                    val assembler = UdpFrameAssembler()
+                                    var lastPingAt = startedAt
+                                    var lossWinStart = startedAt
+                                    var winStartCompleted = 0L
+                                    var winStartDropped = 0L
+
+                                    while (isActive && liveVideoOn) {
+                                        val nowLoop = System.currentTimeMillis()
+                                        if (nowLoop - lastPingAt >= 2000L) {
+                                            lastPingAt = nowLoop
+                                            try { udpSock.send(pingDp) } catch (_: Exception) {}
+                                        }
+                                        // Evaluate rolling 3s burst loss rate in AUTO mode
+                                        if (allowAutoSwitchToTcp && nowLoop - lossWinStart >= 3000L) {
+                                            val dComp = assembler.completedFrames - winStartCompleted
+                                            val dDrop = assembler.droppedFrames - winStartDropped
+                                            val total = dComp + dDrop
+                                            if (total >= 8L && dDrop * 4L > total) {
+                                                return@withContext "SWITCH_TCP"
+                                            }
+                                            lossWinStart = nowLoop
+                                            winStartCompleted = assembler.completedFrames
+                                            winStartDropped = assembler.droppedFrames
+                                        }
+
+                                        try {
+                                            udpSock.receive(dp)
+                                        } catch (_: java.net.SocketTimeoutException) {
+                                            val nowTo = System.currentTimeMillis()
+                                            if (!anyDecoded && nowTo - startedAt >= 2200L) {
+                                                return@withContext if (allowAutoSwitchToTcp) "SWITCH_TCP" else "RETRY_UDP"
+                                            }
+                                            if (anyDecoded && nowTo - lastFrameAt >= 2800L) {
+                                                return@withContext if (allowAutoSwitchToTcp) "SWITCH_TCP" else "RETRY_UDP"
+                                            }
+                                            continue
+                                        }
+
+                                        val completed = assembler.feedPacket(rxBuf, dp.length)
+                                        if (completed != null) {
+                                            frameChannel.trySend(completed.bytes to assembler.fecRecoveredFrames.toInt())
+                                        }
+                                    }
+                                    "STOPPED"
+                                } finally {
+                                    frameChannel.close()
+                                    decoderJob.cancel()
+                                }
+                            }
+                            if (outcome == "SWITCH_TCP" && isActive && liveVideoOn) {
+                                switchToTcp = true
+                            }
+                        }
+                    } catch (_: Exception) {
+                        if (allowAutoSwitchToTcp) switchToTcp = true else delay(300)
+                    } finally {
+                        withContext(NonCancellable) {
+                            try {
+                                val rawIp = ipInput.trim().removePrefix("http://").removeSuffix("/")
+                                val espAddr = java.net.InetAddress.getByName(rawIp)
+                                val stopBytes = "STOP".toByteArray()
+                                sock?.send(java.net.DatagramPacket(stopBytes, stopBytes.size, espAddr, 50081))
+                            } catch (_: Exception) {}
+                            try { sock?.close() } catch (_: Exception) {}
+                            try { api.setUdpVideoStream(false, 0) } catch (_: Exception) {}
+                        }
                     }
-                    sock = udpSock
-                    val startRes = api.setUdpVideoStream(true, udpSock.localPort)
-                    if (startRes.isFailure) {
+                    if (switchToTcp) {
                         useUdp = false
+                        autoPromotedTcp = true
                     } else {
-                        withContext(Dispatchers.Main) { liveTransport = "UDP" }
-                        val gotAnyFrame = withContext(Dispatchers.IO) {
-                            // Decouple UDP packet reception from JPEG decode + Main-thread UI updates!
-                            // CONFLATED channel guarantees receiver NEVER stalls waiting for Bitmap decode or UI frames.
+                        continue
+                    }
+                }
+
+                // Decoupled Low-Latency Port 82 TCP MJPEG stream (IO read never stalls on JPEG decode/UI!)
+                withContext(Dispatchers.Main) {
+                    liveTransport = if (autoPromotedTcp) "TCP(自动)" else "TCP"
+                }
+                val streamRes = api.openLiveVideoStream()
+                if (streamRes.isSuccess) {
+                    val (resp, rawStream) = streamRes.getOrThrow()
+                    try {
+                        withContext(Dispatchers.IO) {
                             val frameChannel = kotlinx.coroutines.channels.Channel<ByteArray>(
                                 capacity = kotlinx.coroutines.channels.Channel.CONFLATED
                             )
-                            var anyDecoded = false
-                            val startedAt = System.currentTimeMillis()
-                            var lastFrameAt = startedAt
-
                             val decoderJob = launch(Dispatchers.Default) {
                                 for (jpgBytes in frameChannel) {
-                                    val bmp = BitmapFactory.decodeByteArray(jpgBytes, 0, jpgBytes.size)?.asImageBitmap()
+                                    val bmp = decodeLiveFrame(jpgBytes)
                                     if (bmp != null) {
-                                        anyDecoded = true
-                                        lastFrameAt = System.currentTimeMillis()
                                         frameCount++
                                         val now = System.currentTimeMillis()
                                         val elapsed = now - windowStart
@@ -159,188 +322,77 @@ fun HomeScreen(
                                     }
                                 }
                             }
-
                             try {
-                                val rxBuf = ByteArray(1500)
-                                val dp = java.net.DatagramPacket(rxBuf, rxBuf.size)
-                                val pingBytes = "PING".toByteArray()
-                                val pingDp = java.net.DatagramPacket(pingBytes, pingBytes.size, espAddr, 50081)
-
-                                var curFrameId = -1
-                                var curTotalChunks = 0
-                                var curFrameLen = 0
-                                var curBuf = ByteArray(0)
-                                var receivedMask = BooleanArray(0)
-                                var receivedCount = 0
-                                var lastPingAt = startedAt
-
-                                while (isActive && liveVideoOn) {
-                                    val nowLoop = System.currentTimeMillis()
-                                    if (nowLoop - lastPingAt >= 2000L) {
-                                        lastPingAt = nowLoop
-                                        try { udpSock.send(pingDp) } catch (_: Exception) {}
-                                    }
-                                    try {
-                                        udpSock.receive(dp)
-                                    } catch (_: java.net.SocketTimeoutException) {
-                                        val nowTo = System.currentTimeMillis()
-                                        if (!anyDecoded && nowTo - startedAt >= 2500L) {
-                                            return@withContext false
+                                resp.use {
+                                    val bis = java.io.BufferedInputStream(rawStream, 65536)
+                                    fun readHeaderLine(): String? {
+                                        val sb = StringBuilder(64)
+                                        while (true) {
+                                            val b = bis.read()
+                                            if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+                                            if (b == '\n'.code) break
+                                            if (b != '\r'.code) sb.append(b.toChar())
                                         }
-                                        if (anyDecoded && nowTo - lastFrameAt >= 3000L) {
-                                            return@withContext true
+                                        return sb.toString()
+                                    }
+                                    while (isActive && liveVideoOn) {
+                                        var contentLen = -1
+                                        while (true) {
+                                            val line = readHeaderLine() ?: return@withContext
+                                            if (line.isEmpty()) {
+                                                if (contentLen > 0) break
+                                            } else if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                                contentLen = line.substringAfter(':').trim().toIntOrNull() ?: -1
+                                            }
                                         }
-                                        continue
-                                    }
-                                    val n = dp.length
-                                    if (n < 12 || rxBuf[0] != 'X'.code.toByte() || rxBuf[1] != 'V'.code.toByte()) continue
-                                    val fid = ((rxBuf[2].toInt() and 0xFF) shl 8) or (rxBuf[3].toInt() and 0xFF)
-                                    val chunkIdx = rxBuf[4].toInt() and 0xFF
-                                    val totalChunks = rxBuf[5].toInt() and 0xFF
-                                    val payloadLen = ((rxBuf[6].toInt() and 0xFF) shl 8) or (rxBuf[7].toInt() and 0xFF)
-                                    val frameLen = ((rxBuf[8].toInt() and 0xFF) shl 24) or
-                                        ((rxBuf[9].toInt() and 0xFF) shl 16) or
-                                        ((rxBuf[10].toInt() and 0xFF) shl 8) or
-                                        (rxBuf[11].toInt() and 0xFF)
-
-                                    if (totalChunks <= 0 || chunkIdx >= totalChunks || payloadLen <= 0 || 12 + payloadLen > n) continue
-                                    if (frameLen !in 200..350_000) continue
-
-                                    // Newer frameId immediately drops incomplete older frame (zero lag buildup!)
-                                    if (fid != curFrameId) {
-                                        val delta = (fid - curFrameId) and 0xFFFF
-                                        if (curFrameId != -1 && delta > 32768) {
-                                            continue
+                                        if (contentLen !in 200..400_000) continue
+                                        val jpgBytes = ByteArray(contentLen)
+                                        var offset = 0
+                                        while (offset < contentLen) {
+                                            val n = bis.read(jpgBytes, offset, contentLen - offset)
+                                            if (n <= 0) return@withContext
+                                            offset += n
                                         }
-                                        curFrameId = fid
-                                        curTotalChunks = totalChunks
-                                        curFrameLen = frameLen
-                                        curBuf = ByteArray(frameLen)
-                                        receivedMask = BooleanArray(totalChunks)
-                                        receivedCount = 0
-                                    }
-
-                                    val offset = chunkIdx * 1380
-                                    if (offset + payloadLen <= curFrameLen && !receivedMask[chunkIdx]) {
-                                        System.arraycopy(rxBuf, 12, curBuf, offset, payloadLen)
-                                        receivedMask[chunkIdx] = true
-                                        receivedCount++
-                                    }
-
-                                    if (receivedCount == curTotalChunks) {
-                                        frameChannel.trySend(curBuf)
-                                        curFrameId = -1
+                                        frameChannel.trySend(jpgBytes)
                                     }
                                 }
                             } finally {
                                 frameChannel.close()
                                 decoderJob.cancel()
                             }
-                            anyDecoded
                         }
-                        if (!gotAnyFrame && isActive && liveVideoOn) {
-                            useUdp = false
+                    } catch (_: Exception) {
+                        delay(200)
+                    }
+                } else {
+                    val res = api.downloadMediaBytes(api.previewUrl())
+                    res.onSuccess { bytes ->
+                        if (bytes.size > 200) {
+                            val bmp = withContext(Dispatchers.Default) { decodeLiveFrame(bytes) }
+                            if (bmp != null) {
+                                liveFrame = bmp
+                                frameCount++
+                                val now = System.currentTimeMillis()
+                                val elapsed = now - windowStart
+                                if (elapsed >= 1000L) {
+                                    liveFps = frameCount * 1000f / elapsed
+                                    frameCount = 0
+                                    windowStart = now
+                                }
+                            }
                         }
+                    }.onFailure {
+                        delay(300)
                     }
-                } catch (_: Exception) {
-                    useUdp = false
-                } finally {
-                    withContext(NonCancellable) {
-                        try {
-                            val rawIp = ipInput.trim().removePrefix("http://").removeSuffix("/")
-                            val espAddr = java.net.InetAddress.getByName(rawIp)
-                            val stopBytes = "STOP".toByteArray()
-                            sock?.send(java.net.DatagramPacket(stopBytes, stopBytes.size, espAddr, 50081))
-                        } catch (_: Exception) {}
-                        try { sock?.close() } catch (_: Exception) {}
-                        try { api.setUdpVideoStream(false, 0) } catch (_: Exception) {}
-                    }
+                    delay(30)
                 }
-                if (useUdp) continue
             }
-
-            // Fallback: Persistent Port 82 TCP MJPEG stream
-            withContext(Dispatchers.Main) { liveTransport = "TCP" }
-            val streamRes = api.openLiveVideoStream()
-            if (streamRes.isSuccess) {
-                val (resp, rawStream) = streamRes.getOrThrow()
+        } finally {
+            withContext(NonCancellable) {
+                ble.setStreamingLowPower(false)
                 try {
-                    withContext(Dispatchers.IO) {
-                        resp.use {
-                            val bis = java.io.BufferedInputStream(rawStream, 32768)
-                            fun readHeaderLine(): String? {
-                                val sb = StringBuilder()
-                                while (true) {
-                                    val b = bis.read()
-                                    if (b == -1) return if (sb.isEmpty()) null else sb.toString()
-                                    if (b == '\n'.code) break
-                                    if (b != '\r'.code) sb.append(b.toChar())
-                                }
-                                return sb.toString()
-                            }
-                            while (isActive && liveVideoOn) {
-                                var contentLen = -1
-                                while (true) {
-                                    val line = readHeaderLine() ?: return@withContext
-                                    if (line.isEmpty()) {
-                                        if (contentLen > 0) break
-                                    } else if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                                        contentLen = line.substringAfter(':').trim().toIntOrNull() ?: -1
-                                    }
-                                }
-                                if (contentLen !in 200..400_000) continue
-                                val jpgBytes = ByteArray(contentLen)
-                                var offset = 0
-                                while (offset < contentLen) {
-                                    val n = bis.read(jpgBytes, offset, contentLen - offset)
-                                    if (n <= 0) return@withContext
-                                    offset += n
-                                }
-                                val bmp = BitmapFactory.decodeByteArray(jpgBytes, 0, jpgBytes.size)?.asImageBitmap()
-                                if (bmp != null) {
-                                    frameCount++
-                                    val now = System.currentTimeMillis()
-                                    val elapsed = now - windowStart
-                                    val newFps = if (elapsed >= 800L) {
-                                        val f = frameCount * 1000f / elapsed
-                                        frameCount = 0
-                                        windowStart = now
-                                        f
-                                    } else null
-                                    withContext(Dispatchers.Main) {
-                                        liveFrame = bmp
-                                        if (newFps != null) liveFps = newFps
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                    delay(250)
-                }
-            } else {
-                val res = api.downloadMediaBytes(api.previewUrl())
-                res.onSuccess { bytes ->
-                    if (bytes.size > 200) {
-                        val bmp = withContext(Dispatchers.Default) {
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                        }
-                        if (bmp != null) {
-                            liveFrame = bmp
-                            frameCount++
-                            val now = System.currentTimeMillis()
-                            val elapsed = now - windowStart
-                            if (elapsed >= 1000L) {
-                                liveFps = frameCount * 1000f / elapsed
-                                frameCount = 0
-                                windowStart = now
-                            }
-                        }
-                    }
-                }.onFailure {
-                    delay(350)
-                }
-                delay(30)
+                    if (wifiLock?.isHeld == true) wifiLock.release()
+                } catch (_: Exception) {}
             }
         }
     }
@@ -434,7 +486,14 @@ fun HomeScreen(
                         PulsingDot(badgeColor, size = 6.dp, animate = liveVideoOn || status != null)
                         Text(
                             when {
-                                liveVideoOn -> "$liveTransport ${"%.1f".format(liveFps)}FPS"
+                                liveVideoOn -> {
+                                    val base = "$liveTransport ${"%.1f".format(liveFps)}FPS"
+                                    if (liveFecRecovered > 0 && liveTransport.startsWith("UDP")) {
+                                        "$base · 纠错$liveFecRecovered"
+                                    } else {
+                                        base
+                                    }
+                                }
                                 status != null -> "LIVE"
                                 else -> "STANDBY"
                             },
@@ -626,6 +685,34 @@ fun HomeScreen(
                     Icon(Icons.Default.FiberManualRecord, null, Modifier.size(16.dp), tint = NeonCoral)
                     Spacer(Modifier.width(6.dp))
                     Text("手动录视频（点击开始 · 随时停止）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // Live Transport Mode Selector (AUTO UDP+FEC / Low-Latency TCP / Pure UDP+FEC)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("线路", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                listOf("AUTO" to "智能抗卡顿", "TCP" to "TCP稳流", "UDP" to "UDP+FEC").forEach { (mode, label) ->
+                    val selected = liveTransportMode == mode
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            if (liveTransportMode != mode) {
+                                liveTransportMode = mode
+                                prefs.liveTransportMode = mode
+                                feedback = "已切换直播线路：$label"
+                            }
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = NeonCyan.copy(alpha = 0.22f),
+                            selectedLabelColor = NeonCyan
+                        ),
+                        label = { Text(label, fontSize = 11.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 

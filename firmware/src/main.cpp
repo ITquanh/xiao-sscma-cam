@@ -18,7 +18,7 @@
 #include "video/avi_recorder.h"
 #include "web/web_portal.h"
 
-SET_LOOP_TASK_STACK_SIZE(32 * 1024);
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 static PostProcessor g_post;
 static uint64_t g_lastPatrolMs = 0;
@@ -294,10 +294,11 @@ static void handleSerialCli() {
                       g_power.isWifiActive() ? (g_power.isApMode() ? "AP" : "STA") : "OFF",
                       g_power.currentIp().c_str(), g_power.rssi(),
                       cfg.bleName.c_str(), g_ble.isConnected() ? 1 : 0, g_ble.isAuthenticated() ? 1 : 0);
-        Serial.printf("SD=%s Free=%llu/%lluMB Photos=%lu Audios=%lu | Rec=%d | FreePSRAM=%uKB\n",
+        Serial.printf("SD=%s Free=%llu/%lluMB Photos=%lu Audios=%lu | Rec=%d | FreeHeap=%uKB FreePSRAM=%uKB\n",
                       sd.mounted ? "OK" : "FAIL", sd.freeMb, sd.totalMb,
                       (unsigned long)sd.photoCount, (unsigned long)sd.audioCount,
-                      aud.recording ? 1 : 0, (unsigned)(ESP.getFreePsram() / 1024));
+                      aud.recording ? 1 : 0, (unsigned)(ESP.getFreeHeap() / 1024),
+                      (unsigned)(ESP.getFreePsram() / 1024));
     } else if (line == "wifi_on" || line == "ap") {
         g_power.wakeWifiForApp(true);
     } else if (line == "wifi_off") {
@@ -364,8 +365,10 @@ static void handleSerialCli() {
                           ok ? 1 : 0, (unsigned long)sum.inferenceMs,
                           (unsigned)sum.items.size(), sum.lastError.c_str());
         }
+    } else if (line == "stream") {
+        g_web.printStreamStats();
     } else if (line == "help") {
-        Serial.println("Commands: status | wifi_on | wifi_off | wifi <ssid> <pass> | snap | rec_on | rec_off | testwx | ai_off | ai_test");
+        Serial.println("Commands: status | stream | wifi_on | wifi_off | wifi <ssid> <pass> | snap | rec_on | rec_off | testwx | ai_off | ai_test");
     }
 }
 

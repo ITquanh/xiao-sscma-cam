@@ -12,6 +12,8 @@ class WebPortal {
 public:
     bool begin(const WebActionCallbacks& cbs);
     void loop();
+    void printStreamStats();
+    bool isLiveStreaming() const;
 
 private:
     bool requireAuth();

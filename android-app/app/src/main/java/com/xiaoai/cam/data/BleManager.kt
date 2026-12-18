@@ -369,6 +369,24 @@ class BleManager(
 
     fun sleepWifi() = sendRawJson("""{"cmd":"wifi_sleep"}""")
 
+    /**
+     * Requests low-power BLE connection interval during live Wi-Fi video streaming so BLE
+     * stops preempting the ESP32-S3's shared 2.4 GHz radio every ~30 ms.
+     */
+    fun setStreamingLowPower(lowPower: Boolean) {
+        val g = gatt ?: return
+        if (!_connected.value) return
+        try {
+            val prio = if (lowPower) {
+                BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+            } else {
+                BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+            }
+            val ok = g.requestConnectionPriority(prio)
+            Log.i("XiaoBle", "requestConnectionPriority(lowPower=$lowPower) -> $ok")
+        } catch (_: Exception) {}
+    }
+
     fun provisionWifi(ssid: String, pass: String) {
         val obj = JsonObject().apply {
             addProperty("cmd", "wifi_set")

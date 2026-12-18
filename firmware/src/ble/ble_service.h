@@ -43,6 +43,7 @@ private:
     volatile bool connAuthed_ = false;
     volatile bool ownerPresent_ = false;
     volatile int advPauseCount_ = 0;
+    volatile uint16_t connHandle_ = 0xFFFF;
     uint64_t lastOwnerSeenMs_ = 0;
     uint64_t lastScanMs_ = 0;
     uint64_t lastStatusPushMs_ = 0;

@@ -5,8 +5,11 @@
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
-#include <WiFiUdp.h>
+#include <errno.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
+#include <fcntl.h>
+#include <lwip/sockets.h>
 #include <sys/time.h>
 
 #include "app_pins.h"
@@ -21,6 +24,7 @@
 #include "../storage/sd_storage.h"
 #include "../video/avi_recorder.h"
 #include "http_range.h"
+#include "udp_fec.h"
 #include "web_ui_html.h"
 
 WebPortal g_web;
@@ -30,14 +34,48 @@ static WiFiServer s_audioStreamServer(81);
 static bool s_audioServerStarted = false;
 static WiFiServer s_videoStreamServer(82);
 static bool s_videoServerStarted = false;
-static WiFiUDP s_videoUdp;
-static bool s_udpBound = false;
 static volatile bool s_udpActive = false;
+static volatile bool s_tcpVideoActive = false;
+static volatile bool s_tcpVideoStopReq = false;
 static IPAddress s_udpTargetIp;
 static volatile uint16_t s_udpTargetPort = 0;
 static volatile uint64_t s_udpLeaseUntilMs = 0;
 static constexpr uint16_t kUdpControlPort = 50081;
-static constexpr size_t kUdpChunkPayload = 1380;
+static constexpr size_t kUdpChunkPayload = UdpFec::kDefaultChunkPayload;
+static constexpr size_t kLiveFrameCap = 96 * 1024;
+static constexpr int kMailboxSlots = 3;
+
+static TaskHandle_t s_prodTaskHandle = nullptr;
+static TaskHandle_t s_udpTaskHandle = nullptr;
+static TaskHandle_t s_tcpVideoTaskHandle = nullptr;
+
+// Lock-free-style 3-slot PSRAM mailbox decoupling Core-1 camera VSYNC capture from Core-0 Wi-Fi TX
+struct LiveFrameMailbox {
+    uint8_t* slotBuf[kMailboxSlots] = {nullptr, nullptr, nullptr};
+    size_t slotLen[kMailboxSlots] = {0, 0, 0};
+    uint32_t slotSeq[kMailboxSlots] = {0, 0, 0};
+    uint8_t slotRef[kMailboxSlots] = {0, 0, 0};
+    int latestSlot = -1;
+    uint32_t latestSeq = 0;
+};
+
+static LiveFrameMailbox s_mb;
+static portMUX_TYPE s_mbMux = portMUX_INITIALIZER_UNLOCKED;
+
+struct LiveStreamStats {
+    volatile float capFps = 0.0f;
+    volatile float txFps = 0.0f;
+    volatile uint32_t avgFrameBytes = 0;
+    volatile uint32_t avgCapMs = 0;
+    volatile uint32_t udpFramesSent = 0;
+    volatile uint32_t tcpFramesSent = 0;
+    volatile uint32_t udpRetries = 0;
+    volatile uint32_t udpDrops = 0;
+    volatile uint32_t udpSuperseded = 0;
+    volatile uint32_t fecSent = 0;
+};
+static LiveStreamStats s_stats;
+
 static uint8_t* s_mediaChunkBuf = nullptr;
 static constexpr size_t kMediaChunkSize = 16384;
 static File s_uploadFile;
@@ -49,8 +87,176 @@ static size_t s_otaBytes = 0;
 static bool s_otaRebootPending = false;
 static uint64_t s_otaRebootAtMs = 0;
 
+static void ensureMailboxAllocated() {
+    for (int i = 0; i < kMailboxSlots; ++i) {
+        if (!s_mb.slotBuf[i]) {
+            s_mb.slotBuf[i] = static_cast<uint8_t*>(
+                heap_caps_malloc(kLiveFrameCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        }
+    }
+}
+
+static int pickProducerSlot() {
+    int chosen = -1;
+    portENTER_CRITICAL(&s_mbMux);
+    // Prefer an unreferenced slot that isn't the current latestSlot
+    for (int i = 0; i < kMailboxSlots; ++i) {
+        if (s_mb.slotRef[i] == 0 && i != s_mb.latestSlot) {
+            chosen = i;
+            break;
+        }
+    }
+    if (chosen < 0) {
+        for (int i = 0; i < kMailboxSlots; ++i) {
+            if (s_mb.slotRef[i] == 0) {
+                chosen = i;
+                break;
+            }
+        }
+    }
+    if (chosen >= 0) {
+        s_mb.slotRef[chosen] = 1;  // pin while producer writes
+    }
+    portEXIT_CRITICAL(&s_mbMux);
+    return chosen;
+}
+
+static void publishProducerSlot(int slot, size_t len, bool ok) {
+    portENTER_CRITICAL(&s_mbMux);
+    if (slot >= 0 && slot < kMailboxSlots) {
+        if (ok && len > 0) {
+            s_mb.slotLen[slot] = len;
+            s_mb.slotSeq[slot] = ++s_mb.latestSeq;
+            s_mb.latestSlot = slot;
+        }
+        if (s_mb.slotRef[slot] > 0) s_mb.slotRef[slot]--;
+    }
+    portEXIT_CRITICAL(&s_mbMux);
+
+    if (ok && len > 0) {
+        if (s_udpActive && s_udpTaskHandle) xTaskNotifyGive(s_udpTaskHandle);
+        if (s_tcpVideoActive && s_tcpVideoTaskHandle) xTaskNotifyGive(s_tcpVideoTaskHandle);
+    }
+}
+
+static bool acquireLatestFrame(uint32_t lastSeq, int& outSlot, size_t& outLen, uint32_t& outSeq) {
+    bool got = false;
+    portENTER_CRITICAL(&s_mbMux);
+    int ls = s_mb.latestSlot;
+    if (ls >= 0 && s_mb.slotSeq[ls] != lastSeq && s_mb.slotLen[ls] > 0 && s_mb.slotBuf[ls]) {
+        s_mb.slotRef[ls]++;
+        outSlot = ls;
+        outLen = s_mb.slotLen[ls];
+        outSeq = s_mb.slotSeq[ls];
+        got = true;
+    }
+    portEXIT_CRITICAL(&s_mbMux);
+    return got;
+}
+
+static void releaseFrameSlot(int slot) {
+    if (slot < 0 || slot >= kMailboxSlots) return;
+    portENTER_CRITICAL(&s_mbMux);
+    if (s_mb.slotRef[slot] > 0) s_mb.slotRef[slot]--;
+    portEXIT_CRITICAL(&s_mbMux);
+}
+
+static uint32_t peekLatestSeq() {
+    portENTER_CRITICAL(&s_mbMux);
+    uint32_t seq = s_mb.latestSeq;
+    portEXIT_CRITICAL(&s_mbMux);
+    return seq;
+}
+
+// Core-1 dedicated camera capture producer: continuously captures VSYNC frames into PSRAM mailbox
+// completely decoupled from Core-0 Wi-Fi/LwIP transmission stalls!
+static void liveCameraProducerTaskEntry(void*) {
+    uint32_t capFrames = 0;
+    uint32_t capBytesAcc = 0;
+    uint32_t capMsAcc = 0;
+    uint64_t winStartMs = millis();
+    uint64_t lastAdaptMs = millis();
+    bool wasStreaming = false;
+
+    while (true) {
+        bool wantStream = (s_udpActive || s_tcpVideoActive) && g_power.isWifiActive() && !s_otaRebootPending;
+        if (!wantStream) {
+            if (wasStreaming) {
+                wasStreaming = false;
+                g_camera.setLiveQualityBias(0);
+                s_stats.capFps = 0.0f;
+            }
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(40));
+            continue;
+        }
+        if (!wasStreaming) {
+            wasStreaming = true;
+            ensureMailboxAllocated();
+            capFrames = 0;
+            capBytesAcc = 0;
+            capMsAcc = 0;
+            winStartMs = millis();
+            lastAdaptMs = winStartMs;
+        }
+
+        int slot = pickProducerSlot();
+        if (slot < 0 || !s_mb.slotBuf[slot]) {
+            if (slot >= 0) publishProducerSlot(slot, 0, false);
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+
+        uint32_t t0 = millis();
+        size_t flen = 0;
+        bool ok = g_camera.withLiveJpegFrame([&](const uint8_t* data, size_t len) -> bool {
+            if (!data || len == 0 || len > kLiveFrameCap) return false;
+            memcpy(s_mb.slotBuf[slot], data, len);
+            flen = len;
+            return true;
+        });
+        uint32_t dt = millis() - t0;
+        publishProducerSlot(slot, flen, ok);
+
+        if (ok && flen > 0) {
+            capFrames++;
+            capBytesAcc += flen;
+            capMsAcc += dt;
+            uint64_t now = millis();
+            if (now - winStartMs >= 1000ULL) {
+                float fps = (capFrames * 1000.0f) / static_cast<float>(now - winStartMs);
+                uint32_t avgB = capBytesAcc / capFrames;
+                s_stats.capFps = fps;
+                s_stats.avgFrameBytes = avgB;
+                s_stats.avgCapMs = capMsAcc / capFrames;
+                capFrames = 0;
+                capBytesAcc = 0;
+                capMsAcc = 0;
+                winStartMs = now;
+
+                // Gentle hysteresis quality adaptation (at most once every 2s -> zero I2C VSYNC jitter!)
+                if (!g_video.isRecording() && (now - lastAdaptMs >= 2000ULL)) {
+                    uint8_t mode = g_config.get().liveStreamMode;
+                    uint32_t hiTarget = (mode == 2) ? 18500 : ((mode == 1) ? 11500 : 6800);
+                    uint32_t loTarget = (mode == 2) ? 9000 : ((mode == 1) ? 5500 : 3200);
+                    int8_t bias = g_camera.liveQualityBias();
+                    if (avgB > hiTarget && bias < 10) {
+                        g_camera.setLiveQualityBias(bias + 2);
+                        lastAdaptMs = now;
+                    } else if (avgB < loTarget && bias > 0) {
+                        g_camera.setLiveQualityBias(bias - 1);
+                        lastAdaptMs = now;
+                    }
+                }
+            }
+            taskYIELD();
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+}
+
 static void audioStreamTaskEntry(void*) {
-    uint8_t chunk[1280];
+    uint8_t* chunk = nullptr;
     while (true) {
         if (!g_power.isWifiActive()) {
             if (s_audioServerStarted) {
@@ -68,6 +274,15 @@ static void audioStreamTaskEntry(void*) {
         WiFiClient client = s_audioStreamServer.available();
         if (!client) {
             vTaskDelay(pdMS_TO_TICKS(40));
+            continue;
+        }
+        if (!chunk) {
+            chunk = static_cast<uint8_t*>(heap_caps_malloc(1280, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!chunk) chunk = static_cast<uint8_t*>(malloc(1280));
+        }
+        if (!chunk) {
+            client.stop();
+            vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
         client.setNoDelay(true);
@@ -117,7 +332,7 @@ static void audioStreamTaskEntry(void*) {
                      "Access-Control-Allow-Origin: *\r\n"
                      "Connection: close\r\n\r\n");
         while (client.connected()) {
-            size_t n = g_audio.readStreamPcm(chunk, sizeof(chunk), 250);
+            size_t n = g_audio.readStreamPcm(chunk, 1280, 250);
             if (n > 0) {
                 if (client.write(chunk, n) == 0) break;
                 g_power.touchHttpActivity();
@@ -131,13 +346,17 @@ static void audioStreamTaskEntry(void*) {
 }
 
 static void videoStreamTaskEntry(void*) {
-    char partHdr[128];
+    static constexpr size_t kTcpStageCap = kLiveFrameCap + 160;
+    uint8_t* stageBuf = static_cast<uint8_t*>(
+        heap_caps_malloc(kTcpStageCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+
     while (true) {
         if (!g_power.isWifiActive()) {
             if (s_videoServerStarted) {
                 s_videoStreamServer.stop();
                 s_videoServerStarted = false;
             }
+            s_tcpVideoActive = false;
             vTaskDelay(pdMS_TO_TICKS(200));
             continue;
         }
@@ -148,11 +367,11 @@ static void videoStreamTaskEntry(void*) {
         }
         WiFiClient client = s_videoStreamServer.available();
         if (!client) {
-            vTaskDelay(pdMS_TO_TICKS(25));
+            vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
         client.setNoDelay(true);
-        client.setTimeout(3000);
+        client.setTimeout(3);  // WiFiClient::setTimeout takes SECONDS!
 
         String reqLine = client.readStringUntil('\n');
         reqLine.trim();
@@ -183,156 +402,338 @@ static void videoStreamTaskEntry(void*) {
             continue;
         }
 
+        // Configure WMM Video QoS (DSCP CS5 / AC_VI), 32KB send buffer, and 1.5s send timeout
+        int fd = client.fd();
+        if (fd >= 0) {
+            int tos = 0xA0;
+            int sndBuf = 32768;
+            struct timeval tv = {1, 500000};
+            lwip_setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+            lwip_setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndBuf, sizeof(sndBuf));
+            lwip_setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        }
+
         client.print("HTTP/1.1 200 OK\r\n"
                      "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
                      "Cache-Control: no-store, no-cache\r\n"
                      "Access-Control-Allow-Origin: *\r\n"
                      "Connection: close\r\n\r\n");
 
+        s_tcpVideoStopReq = false;
+        s_tcpVideoActive = true;
         g_ble.setAdvertisingPaused(true);
-        while (client.connected() && g_power.isWifiActive()) {
+        g_power.setStreamingQoS(true);
+        if (s_prodTaskHandle) xTaskNotifyGive(s_prodTaskHandle);
+        Serial.println("[TCP82] Streaming decoupled MJPEG (WMM AC_VI + latest-frame-skip)");
+
+        uint32_t lastSeq = 0;
+        uint32_t txWinFrames = 0;
+        uint64_t txWinStart = millis();
+
+        while (client.connected() && g_power.isWifiActive() && !s_tcpVideoStopReq) {
+            int slot = -1;
+            size_t len = 0;
+            uint32_t seq = 0;
+            if (!acquireLatestFrame(lastSeq, slot, len, seq)) {
+                ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
+                continue;
+            }
+            lastSeq = seq;
             g_power.touchHttpActivity();
-            bool sentOk = g_camera.withLiveJpegFrame([&](const uint8_t* data, size_t len) -> bool {
-                int hlen = snprintf(partHdr, sizeof(partHdr),
+
+            bool sendOk = false;
+            if (stageBuf && len + 128 <= kTcpStageCap) {
+                int hlen = snprintf(reinterpret_cast<char*>(stageBuf), 128,
                                     "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
                                     (unsigned)len);
-                if (hlen <= 0) return false;
-                if (client.write(reinterpret_cast<const uint8_t*>(partHdr), hlen) != (size_t)hlen) return false;
-                size_t written = 0;
-                while (written < len && client.connected()) {
-                    size_t chunk = len - written;
-                    if (chunk > 8192) chunk = 8192;
-                    size_t w = client.write(data + written, chunk);
-                    if (w == 0) return false;
-                    written += w;
+                if (hlen > 0) {
+                    memcpy(stageBuf + hlen, s_mb.slotBuf[slot], len);
+                    stageBuf[hlen + len] = '\r';
+                    stageBuf[hlen + len + 1] = '\n';
+                    size_t total = static_cast<size_t>(hlen) + len + 2;
+                    releaseFrameSlot(slot);  // release PSRAM mailbox slot immediately after staging!
+                    slot = -1;
+
+                    size_t written = 0;
+                    int curFd = client.fd();
+                    while (written < total && client.connected() && !s_tcpVideoStopReq) {
+                        ssize_t w = (curFd >= 0)
+                                        ? lwip_send(curFd, stageBuf + written, total - written, 0)
+                                        : static_cast<ssize_t>(client.write(stageBuf + written, total - written));
+                        if (w <= 0) {
+                            if (w < 0 && (errno == EINTR)) continue;
+                            break;
+                        }
+                        written += static_cast<size_t>(w);
+                    }
+                    sendOk = (written == total);
                 }
-                if (written != len) return false;
-                return client.write(reinterpret_cast<const uint8_t*>("\r\n"), 2) == 2;
-            });
-            if (!sentOk) break;
-            vTaskDelay(pdMS_TO_TICKS(5));
+            }
+            if (slot >= 0) releaseFrameSlot(slot);
+            if (!sendOk) break;
+
+            s_stats.tcpFramesSent++;
+            txWinFrames++;
+            uint64_t now = millis();
+            if (now - txWinStart >= 1000ULL) {
+                s_stats.txFps = (txWinFrames * 1000.0f) / static_cast<float>(now - txWinStart);
+                txWinFrames = 0;
+                txWinStart = now;
+            }
         }
+        s_tcpVideoActive = false;
+        s_stats.txFps = 0.0f;
+        g_power.setStreamingQoS(false);
         g_ble.setAdvertisingPaused(false);
         client.stop();
+        Serial.println("[TCP82] Stream ended.");
     }
 }
 
 static void udpVideoTaskEntry(void*) {
-    uint8_t pkt[12 + kUdpChunkPayload];
+    uint8_t* pkt = nullptr;
+    uint8_t* xorBuf = nullptr;
     char ctrlBuf[32];
+    int udpFd = -1;
     uint16_t frameId = 0;
+    uint32_t lastSeq = 0;
     bool pausedBleHere = false;
-    // PSRAM staging buffer: copy JPEG in <0.1ms and release camera fb IMMEDIATELY so DMA captures next frame in parallel!
-    static constexpr size_t kUdpFrameCap = 96 * 1024;
-    uint8_t* frameBuf = static_cast<uint8_t*>(
-        heap_caps_malloc(kUdpFrameCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    uint32_t txWinFrames = 0;
+    uint64_t txWinStart = millis();
+
+    auto closeUdpSock = [&]() {
+        if (udpFd >= 0) {
+            lwip_close(udpFd);
+            udpFd = -1;
+        }
+    };
 
     while (true) {
         if (!g_power.isWifiActive()) {
-            if (s_udpBound) {
-                s_videoUdp.stop();
-                s_udpBound = false;
-            }
+            closeUdpSock();
             s_udpActive = false;
             if (pausedBleHere) {
+                g_power.setStreamingQoS(false);
                 g_ble.setAdvertisingPaused(false);
                 pausedBleHere = false;
+                s_stats.txFps = 0.0f;
             }
             vTaskDelay(pdMS_TO_TICKS(200));
             continue;
         }
-        if (!s_udpBound) {
-            if (s_videoUdp.begin(kUdpControlPort)) {
-                s_udpBound = true;
-                Serial.printf("[WEB] UDP MJPEG control/sender ready on port %u.\n", kUdpControlPort);
+
+        if (udpFd < 0) {
+            udpFd = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            if (udpFd >= 0) {
+                int one = 1;
+                int sndBuf = 32768;
+                int tos = 0xA0;  // DSCP CS5 / WMM AC_VI Video priority
+                lwip_setsockopt(udpFd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+                lwip_setsockopt(udpFd, SOL_SOCKET, SO_SNDBUF, &sndBuf, sizeof(sndBuf));
+                lwip_setsockopt(udpFd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+                int flags = lwip_fcntl(udpFd, F_GETFL, 0);
+                lwip_fcntl(udpFd, F_SETFL, flags | O_NONBLOCK);
+
+                struct sockaddr_in bindAddr = {};
+                bindAddr.sin_family = AF_INET;
+                bindAddr.sin_port = htons(kUdpControlPort);
+                bindAddr.sin_addr.s_addr = htonl(INADDR_ANY);
+                if (lwip_bind(udpFd, reinterpret_cast<struct sockaddr*>(&bindAddr), sizeof(bindAddr)) == 0) {
+                    Serial.printf("[WEB] Raw LwIP UDP+FEC sender ready on port %u (WMM AC_VI).\n", kUdpControlPort);
+                } else {
+                    closeUdpSock();
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                    continue;
+                }
             } else {
                 vTaskDelay(pdMS_TO_TICKS(500));
                 continue;
             }
         }
 
-        // Drain all queued UDP control packets ("PING" extends lease 15s, "STOP" stops immediately)
-        while (s_videoUdp.parsePacket() > 0) {
-            int n = s_videoUdp.read(ctrlBuf, sizeof(ctrlBuf) - 1);
-            if (n > 0) {
-                ctrlBuf[n] = '\0';
-                if (strncmp(ctrlBuf, "PING", 4) == 0 && s_udpActive) {
-                    s_udpLeaseUntilMs = millis() + 15000ULL;
-                } else if (strncmp(ctrlBuf, "STOP", 4) == 0) {
-                    s_udpActive = false;
-                }
+        // Drain all queued UDP control packets non-blockingly ("PING" extends lease 15s, "STOP" stops immediately)
+        while (true) {
+            struct sockaddr_in fromAddr = {};
+            socklen_t fromLen = sizeof(fromAddr);
+            ssize_t n = lwip_recvfrom(udpFd, ctrlBuf, sizeof(ctrlBuf) - 1, 0,
+                                      reinterpret_cast<struct sockaddr*>(&fromAddr), &fromLen);
+            if (n <= 0) break;
+            ctrlBuf[n] = '\0';
+            if (strncmp(ctrlBuf, "PING", 4) == 0 && s_udpActive) {
+                s_udpLeaseUntilMs = millis() + 15000ULL;
+            } else if (strncmp(ctrlBuf, "STOP", 4) == 0) {
+                s_udpActive = false;
             }
         }
 
         if (!s_udpActive || millis() > s_udpLeaseUntilMs) {
             s_udpActive = false;
             if (pausedBleHere) {
+                g_power.setStreamingQoS(false);
                 g_ble.setAdvertisingPaused(false);
                 pausedBleHere = false;
-                Serial.println("[UDP] Stream ended; BLE advertising resumed.");
+                s_stats.txFps = 0.0f;
+                Serial.println("[UDP] Stream ended; BLE & Wi-Fi QoS restored.");
             }
-            vTaskDelay(pdMS_TO_TICKS(25));
+            vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
 
         if (!pausedBleHere) {
+            if (!pkt) {
+                pkt = static_cast<uint8_t*>(
+                    heap_caps_malloc(12 + kUdpChunkPayload, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            }
+            if (!xorBuf) {
+                xorBuf = static_cast<uint8_t*>(
+                    heap_caps_malloc(kUdpChunkPayload, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            }
+            if (!pkt || !xorBuf) {
+                s_udpActive = false;
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
             g_ble.setAdvertisingPaused(true);
+            g_power.setStreamingQoS(true);
             pausedBleHere = true;
-            Serial.printf("[UDP] Streaming HVGA MJPEG -> %s:%u\n",
+            lastSeq = 0;
+            txWinFrames = 0;
+            txWinStart = millis();
+            if (s_prodTaskHandle) xTaskNotifyGive(s_prodTaskHandle);
+            Serial.printf("[UDP] Streaming zero-alloc UDP+FEC -> %s:%u\n",
                           s_udpTargetIp.toString().c_str(), (unsigned)s_udpTargetPort);
         }
 
-        g_power.touchHttpActivity();
-        IPAddress dstIp = s_udpTargetIp;
-        uint16_t dstPort = s_udpTargetPort;
-        uint16_t fid = ++frameId;
-
+        int slot = -1;
         size_t len = 0;
-        bool copied = false;
-        if (frameBuf) {
-            copied = g_camera.withLiveJpegFrame([&](const uint8_t* data, size_t flen) -> bool {
-                if (!data || flen == 0 || flen > kUdpFrameCap) return false;
-                memcpy(frameBuf, data, flen);
-                len = flen;
-                return true;
-            });
+        uint32_t seq = 0;
+        if (!acquireLatestFrame(lastSeq, slot, len, seq)) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
+            continue;
         }
-        if (copied && len > 0) {
-            uint32_t totalChunks = (len + kUdpChunkPayload - 1) / kUdpChunkPayload;
-            if (totalChunks > 0 && totalChunks <= 255) {
-                for (uint32_t ci = 0; ci < totalChunks; ++ci) {
-                    if (!s_udpActive) break;
-                    size_t offset = ci * kUdpChunkPayload;
-                    size_t clen = len - offset;
-                    if (clen > kUdpChunkPayload) clen = kUdpChunkPayload;
+        lastSeq = seq;
+        g_power.touchHttpActivity();
 
-                    // 12-byte big-endian 'XV' header
-                    pkt[0] = 'X';
-                    pkt[1] = 'V';
-                    pkt[2] = static_cast<uint8_t>((fid >> 8) & 0xFF);
-                    pkt[3] = static_cast<uint8_t>(fid & 0xFF);
-                    pkt[4] = static_cast<uint8_t>(ci);
-                    pkt[5] = static_cast<uint8_t>(totalChunks);
-                    pkt[6] = static_cast<uint8_t>((clen >> 8) & 0xFF);
-                    pkt[7] = static_cast<uint8_t>(clen & 0xFF);
-                    pkt[8] = static_cast<uint8_t>((len >> 24) & 0xFF);
-                    pkt[9] = static_cast<uint8_t>((len >> 16) & 0xFF);
-                    pkt[10] = static_cast<uint8_t>((len >> 8) & 0xFF);
-                    pkt[11] = static_cast<uint8_t>(len & 0xFF);
-                    memcpy(pkt + 12, frameBuf + offset, clen);
+        struct sockaddr_in dstAddr = {};
+        dstAddr.sin_family = AF_INET;
+        dstAddr.sin_port = htons(s_udpTargetPort);
+        dstAddr.sin_addr.s_addr = static_cast<uint32_t>(s_udpTargetIp);
 
-                    s_videoUdp.beginPacket(dstIp, dstPort);
-                    s_videoUdp.write(pkt, 12 + clen);
-                    s_videoUdp.endPacket();
-                    // Pace lightly every 3 packets so lwIP TX queue stays fed without 1ms/pkt stall
-                    if ((ci % 3) == 2) {
-                        vTaskDelay(pdMS_TO_TICKS(1));
+        uint16_t fid = ++frameId;
+        uint32_t totalChunks = (len + kUdpChunkPayload - 1) / kUdpChunkPayload;
+        const uint8_t* framePtr = s_mb.slotBuf[slot];
+
+        auto sendDatagram = [&](const uint8_t* buf, size_t blen) -> bool {
+            for (int retry = 0; retry < 7; ++retry) {
+                if (!s_udpActive) return false;
+                ssize_t r = lwip_sendto(udpFd, buf, blen, 0,
+                                        reinterpret_cast<const struct sockaddr*>(&dstAddr), sizeof(dstAddr));
+                if (r == static_cast<ssize_t>(blen)) return true;
+                int e = errno;
+                if (e == ENOMEM || e == EAGAIN || e == EWOULDBLOCK) {
+                    s_stats.udpRetries++;
+                    // If TX ring is congested AND a newer frame already arrived, skip the stale remainder
+                    if (retry >= 2 && peekLatestSeq() != seq) {
+                        s_stats.udpSuperseded++;
+                        return false;
                     }
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                    continue;
+                }
+                s_stats.udpDrops++;
+                return false;
+            }
+            s_stats.udpDrops++;
+            return false;
+        };
+
+        if (totalChunks > 0 && totalChunks <= 254 && framePtr) {
+            bool doFec = (totalChunks >= 2);
+            if (doFec) memset(xorBuf, 0, kUdpChunkPayload);
+
+            bool frameOk = true;
+            for (uint32_t ci = 0; ci < totalChunks; ++ci) {
+                if (!s_udpActive) { frameOk = false; break; }
+                size_t offset = ci * kUdpChunkPayload;
+                size_t clen = len - offset;
+                if (clen > kUdpChunkPayload) clen = kUdpChunkPayload;
+
+                pkt[0] = 'X';
+                pkt[1] = 'V';
+                pkt[2] = static_cast<uint8_t>((fid >> 8) & 0xFF);
+                pkt[3] = static_cast<uint8_t>(fid & 0xFF);
+                pkt[4] = static_cast<uint8_t>(ci);
+                pkt[5] = static_cast<uint8_t>(totalChunks);
+                pkt[6] = static_cast<uint8_t>((clen >> 8) & 0xFF);
+                pkt[7] = static_cast<uint8_t>(clen & 0xFF);
+                pkt[8] = static_cast<uint8_t>((len >> 24) & 0xFF);
+                pkt[9] = static_cast<uint8_t>((len >> 16) & 0xFF);
+                pkt[10] = static_cast<uint8_t>((len >> 8) & 0xFF);
+                pkt[11] = static_cast<uint8_t>(len & 0xFF);
+                memcpy(pkt + 12, framePtr + offset, clen);
+                if (doFec) {
+                    UdpFec::accumulateXor(xorBuf, pkt + 12, clen);
+                }
+
+                if (!sendDatagram(pkt, 12 + clen)) {
+                    frameOk = false;
+                    break;
+                }
+            }
+
+            // Send 1 XOR-FEC parity packet (chunkIdx == totalChunks) to recover any single lost chunk with 0 RTT!
+            if (frameOk && doFec && s_udpActive) {
+                pkt[0] = 'X';
+                pkt[1] = 'V';
+                pkt[2] = static_cast<uint8_t>((fid >> 8) & 0xFF);
+                pkt[3] = static_cast<uint8_t>(fid & 0xFF);
+                pkt[4] = static_cast<uint8_t>(totalChunks);  // Parity marker: chunkIdx == totalChunks
+                pkt[5] = static_cast<uint8_t>(totalChunks);
+                pkt[6] = static_cast<uint8_t>((kUdpChunkPayload >> 8) & 0xFF);
+                pkt[7] = static_cast<uint8_t>(kUdpChunkPayload & 0xFF);
+                pkt[8] = static_cast<uint8_t>((len >> 24) & 0xFF);
+                pkt[9] = static_cast<uint8_t>((len >> 16) & 0xFF);
+                pkt[10] = static_cast<uint8_t>((len >> 8) & 0xFF);
+                pkt[11] = static_cast<uint8_t>(len & 0xFF);
+                memcpy(pkt + 12, xorBuf, kUdpChunkPayload);
+                if (sendDatagram(pkt, 12 + kUdpChunkPayload)) {
+                    s_stats.fecSent++;
+                }
+            }
+
+            if (frameOk) {
+                s_stats.udpFramesSent++;
+                txWinFrames++;
+                uint64_t now = millis();
+                if (now - txWinStart >= 1000ULL) {
+                    s_stats.txFps = (txWinFrames * 1000.0f) / static_cast<float>(now - txWinStart);
+                    txWinFrames = 0;
+                    txWinStart = now;
                 }
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(1));
+        releaseFrameSlot(slot);
     }
+}
+
+void WebPortal::printStreamStats() {
+    Serial.printf("[STREAM] capFps=%.1f txFps=%.1f avgKB=%.1f capMs=%lu qBias=%d | udpSent=%lu fec=%lu retries=%lu drops=%lu skip=%lu | tcpSent=%lu | active=%s\n",
+                  (double)s_stats.capFps,
+                  (double)s_stats.txFps,
+                  s_stats.avgFrameBytes / 1024.0,
+                  (unsigned long)s_stats.avgCapMs,
+                  (int)g_camera.liveQualityBias(),
+                  (unsigned long)s_stats.udpFramesSent,
+                  (unsigned long)s_stats.fecSent,
+                  (unsigned long)s_stats.udpRetries,
+                  (unsigned long)s_stats.udpDrops,
+                  (unsigned long)s_stats.udpSuperseded,
+                  (unsigned long)s_stats.tcpFramesSent,
+                  s_udpActive ? "UDP" : (s_tcpVideoActive ? "TCP82" : "IDLE"));
+}
+
+bool WebPortal::isLiveStreaming() const {
+    return s_udpActive || s_tcpVideoActive;
 }
 
 static void addCorsHeaders() {
@@ -414,9 +815,10 @@ bool WebPortal::begin(const WebActionCallbacks& cbs) {
 
     started_ = true;
     listening_ = false;
-    xTaskCreatePinnedToCore(audioStreamTaskEntry, "audio_stream_srv", 6144, nullptr, 1, nullptr, 0);
-    xTaskCreatePinnedToCore(videoStreamTaskEntry, "video_stream_srv", 6144, nullptr, 2, nullptr, 0);
-    xTaskCreatePinnedToCore(udpVideoTaskEntry, "udp_video_srv", 6144, nullptr, 2, nullptr, 0);
+    xTaskCreatePinnedToCore(audioStreamTaskEntry, "audio_stream_srv", 3584, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(liveCameraProducerTaskEntry, "cam_live_prod", 3072, nullptr, 2, &s_prodTaskHandle, 1);
+    xTaskCreatePinnedToCore(videoStreamTaskEntry, "video_stream_srv", 4096, nullptr, 3, &s_tcpVideoTaskHandle, 0);
+    xTaskCreatePinnedToCore(udpVideoTaskEntry, "udp_video_srv", 3584, nullptr, 3, &s_udpTaskHandle, 0);
     if (g_power.isWifiActive()) {
         s_server.begin();
         listening_ = true;
@@ -723,6 +1125,8 @@ void WebPortal::handleVideoUdp() {
         s_udpTargetPort = port;
         s_udpLeaseUntilMs = millis() + 15000ULL;
         s_udpActive = true;
+        if (s_prodTaskHandle) xTaskNotifyGive(s_prodTaskHandle);
+        if (s_udpTaskHandle) xTaskNotifyGive(s_udpTaskHandle);
     } else {
         s_udpActive = false;
     }
@@ -1222,6 +1626,7 @@ void WebPortal::handleOtaUploadData() {
         }
         g_video.stopRecording();
         s_udpActive = false;
+        s_tcpVideoStopReq = true;
         g_audio.stopRecording();
         g_sscma.unloadModel();  // Free CPU & PSRAM during OTA flash write
         g_ble.setAdvertisingPaused(true);
