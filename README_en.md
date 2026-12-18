@@ -71,7 +71,7 @@
 
 ## 📦 Prebuilt Binaries & One-Click Download (No Compilation Required)
 
-Ready-to-use binaries are published on [**GitHub Releases v1.0.0**](https://github.com/ITquanh/xiao-sscma-cam/releases/tag/v1.0.0) (100% sanitized, zero personal credentials included):
+Ready-to-use binaries are published on [**GitHub Releases v1.1.0**](https://github.com/ITquanh/xiao-sscma-cam/releases/tag/v1.1.0) (100% sanitized, zero personal credentials included):
 
 > **💡 Which `.bin` file should I pick? (Pick ONLY ONE — do NOT flash both!)**
 > - **First-time USB flash (Recommended for almost everyone)** → Download ONLY **`full-merged-0x0.bin`** and flash it once at offset `0x0` (contains Bootloader + 8MB Partition Table + App in a single file). Ignore `ota-firmware.bin`.
@@ -79,9 +79,9 @@ Ready-to-use binaries are published on [**GitHub Releases v1.0.0**](https://gith
 
 | Asset | When to Use | Download |
 | :--- | :--- | :---: |
-| **`xiao-ai-cam-v1.0.0-android.apk`** | Android Companion App (Android 8.0+, install directly on phone) | [⬇️ Download APK](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-android.apk) |
-| **`xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin`** | **✅ First-Time One-Shot USB Flash** (Bootloader + 8MB Partition Table + App at `0x0`) | [⬇️ Full Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin) |
-| **`xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin`** | **📶 Future Wireless OTA Update** (only for App `Settings → Wi-Fi OTA`, not needed for initial USB flash) | [⬇️ OTA Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin) |
+| **`xiao-ai-cam-v1.1.0-android.apk`** | Android Companion App (Android 8.0+, install directly on phone) | [⬇️ Download APK](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.1.0/xiao-ai-cam-v1.1.0-android.apk) |
+| **`xiao-ai-cam-v1.1.0-esp32s3-full-merged-0x0.bin`** | **✅ First-Time One-Shot USB Flash** (Bootloader + 8MB Partition Table + App at `0x0`) | [⬇️ Full Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.1.0/xiao-ai-cam-v1.1.0-esp32s3-full-merged-0x0.bin) |
+| **`xiao-ai-cam-v1.1.0-esp32s3-ota-firmware.bin`** | **📶 Future Wireless OTA Update** (only for App `Settings → Wi-Fi OTA`, not needed for initial USB flash) | [⬇️ OTA Firmware](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.1.0/xiao-ai-cam-v1.1.0-esp32s3-ota-firmware.bin) |
 
 ### 🧭 4-Step User Guide (No Build Environment Needed)
 
@@ -89,11 +89,11 @@ Ready-to-use binaries are published on [**GitHub Releases v1.0.0**](https://gith
 2. **One-Shot Full Flash** (choose one, using ONLY `full-merged-0x0.bin`):
    - **Option A (`esptool` CLI)** — flash the merged image to offset `0x0` (replace `COM3` with your port):
      ```bash
-     esptool --chip esp32s3 --port COM3 --baud 460800 --after hard-reset write-flash 0x0 xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin
+     esptool --chip esp32s3 --port COM3 --baud 460800 --after hard-reset write-flash 0x0 xiao-ai-cam-v1.1.0-esp32s3-full-merged-0x0.bin
      ```
-   - **Option B (Browser Web Flasher)** — open [ESP Web Tool](https://espressif.github.io/esptool-js/) in Chrome/Edge → connect serial port → set offset **`0x0`** → select `xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin` → click **Program**.
+   - **Option B (Browser Web Flasher)** — open [ESP Web Tool](https://espressif.github.io/esptool-js/) in Chrome/Edge → connect serial port → set offset **`0x0`** → select `xiao-ai-cam-v1.1.0-esp32s3-full-merged-0x0.bin` → click **Program**.
 3. **Install & Pair the Android App**:
-   - Install `xiao-ai-cam-v1.0.0-android.apk` and grant Bluetooth & Microphone permissions.
+   - Install `xiao-ai-cam-v1.1.0-android.apk` and grant Bluetooth & Microphone permissions.
    - Tap **BLE Connect** on the Home tab, pick `XIAO-AI-Cam`, and authenticate with the initial PIN **`123456`** (you can change the PIN anytime in Settings).
 4. **Provision Wi-Fi & Enable AI / Live Interpreter**:
    - Open **Settings**, enter your 2.4GHz Wi-Fi SSID/password, and tap **Provision via BLE**. Once connected, the device's LAN IP syncs to the Home tab automatically.

@@ -128,81 +128,18 @@ fun HomeScreen(
                     } else {
                         withContext(Dispatchers.Main) { liveTransport = "UDP" }
                         val gotAnyFrame = withContext(Dispatchers.IO) {
-                            val rxBuf = ByteArray(1500)
-                            val dp = java.net.DatagramPacket(rxBuf, rxBuf.size)
-                            val pingBytes = "PING".toByteArray()
-                            val pingDp = java.net.DatagramPacket(pingBytes, pingBytes.size, espAddr, 50081)
-
-                            var curFrameId = -1
-                            var curTotalChunks = 0
-                            var curFrameLen = 0
-                            var curBuf = ByteArray(0)
-                            var receivedMask = BooleanArray(0)
-                            var receivedCount = 0
+                            // Decouple UDP packet reception from JPEG decode + Main-thread UI updates!
+                            // CONFLATED channel guarantees receiver NEVER stalls waiting for Bitmap decode or UI frames.
+                            val frameChannel = kotlinx.coroutines.channels.Channel<ByteArray>(
+                                capacity = kotlinx.coroutines.channels.Channel.CONFLATED
+                            )
                             var anyDecoded = false
                             val startedAt = System.currentTimeMillis()
                             var lastFrameAt = startedAt
-                            var lastPingAt = startedAt
 
-                            while (isActive && liveVideoOn) {
-                                val nowLoop = System.currentTimeMillis()
-                                if (nowLoop - lastPingAt >= 2000L) {
-                                    lastPingAt = nowLoop
-                                    try { udpSock.send(pingDp) } catch (_: Exception) {}
-                                }
-                                try {
-                                    udpSock.receive(dp)
-                                } catch (_: java.net.SocketTimeoutException) {
-                                    val nowTo = System.currentTimeMillis()
-                                    if (!anyDecoded && nowTo - startedAt >= 2500L) {
-                                        return@withContext false
-                                    }
-                                    if (anyDecoded && nowTo - lastFrameAt >= 3000L) {
-                                        // Self-heal if Wi-Fi hiccuped and stream stalled
-                                        return@withContext true
-                                    }
-                                    continue
-                                }
-                                val n = dp.length
-                                if (n < 12 || rxBuf[0] != 'X'.code.toByte() || rxBuf[1] != 'V'.code.toByte()) continue
-                                val fid = ((rxBuf[2].toInt() and 0xFF) shl 8) or (rxBuf[3].toInt() and 0xFF)
-                                val chunkIdx = rxBuf[4].toInt() and 0xFF
-                                val totalChunks = rxBuf[5].toInt() and 0xFF
-                                val payloadLen = ((rxBuf[6].toInt() and 0xFF) shl 8) or (rxBuf[7].toInt() and 0xFF)
-                                val frameLen = ((rxBuf[8].toInt() and 0xFF) shl 24) or
-                                    ((rxBuf[9].toInt() and 0xFF) shl 16) or
-                                    ((rxBuf[10].toInt() and 0xFF) shl 8) or
-                                    (rxBuf[11].toInt() and 0xFF)
-
-                                if (totalChunks <= 0 || chunkIdx >= totalChunks || payloadLen <= 0 || 12 + payloadLen > n) continue
-                                if (frameLen !in 200..350_000) continue
-
-                                // Frame sequence check: newer frameId immediately drops incomplete older frame (zero lag buildup!)
-                                if (fid != curFrameId) {
-                                    val delta = (fid - curFrameId) and 0xFFFF
-                                    if (curFrameId != -1 && delta > 32768) {
-                                        // Out-of-order stale packet from an older frame -> discard
-                                        continue
-                                    }
-                                    curFrameId = fid
-                                    curTotalChunks = totalChunks
-                                    curFrameLen = frameLen
-                                    curBuf = ByteArray(frameLen)
-                                    receivedMask = BooleanArray(totalChunks)
-                                    receivedCount = 0
-                                }
-
-                                val offset = chunkIdx * 1380
-                                if (offset + payloadLen <= curFrameLen && !receivedMask[chunkIdx]) {
-                                    System.arraycopy(rxBuf, 12, curBuf, offset, payloadLen)
-                                    receivedMask[chunkIdx] = true
-                                    receivedCount++
-                                }
-
-                                if (receivedCount == curTotalChunks) {
-                                    val jpgCopy = curBuf
-                                    curFrameId = -1
-                                    val bmp = BitmapFactory.decodeByteArray(jpgCopy, 0, jpgCopy.size)?.asImageBitmap()
+                            val decoderJob = launch(Dispatchers.Default) {
+                                for (jpgBytes in frameChannel) {
+                                    val bmp = BitmapFactory.decodeByteArray(jpgBytes, 0, jpgBytes.size)?.asImageBitmap()
                                     if (bmp != null) {
                                         anyDecoded = true
                                         lastFrameAt = System.currentTimeMillis()
@@ -221,6 +158,83 @@ fun HomeScreen(
                                         }
                                     }
                                 }
+                            }
+
+                            try {
+                                val rxBuf = ByteArray(1500)
+                                val dp = java.net.DatagramPacket(rxBuf, rxBuf.size)
+                                val pingBytes = "PING".toByteArray()
+                                val pingDp = java.net.DatagramPacket(pingBytes, pingBytes.size, espAddr, 50081)
+
+                                var curFrameId = -1
+                                var curTotalChunks = 0
+                                var curFrameLen = 0
+                                var curBuf = ByteArray(0)
+                                var receivedMask = BooleanArray(0)
+                                var receivedCount = 0
+                                var lastPingAt = startedAt
+
+                                while (isActive && liveVideoOn) {
+                                    val nowLoop = System.currentTimeMillis()
+                                    if (nowLoop - lastPingAt >= 2000L) {
+                                        lastPingAt = nowLoop
+                                        try { udpSock.send(pingDp) } catch (_: Exception) {}
+                                    }
+                                    try {
+                                        udpSock.receive(dp)
+                                    } catch (_: java.net.SocketTimeoutException) {
+                                        val nowTo = System.currentTimeMillis()
+                                        if (!anyDecoded && nowTo - startedAt >= 2500L) {
+                                            return@withContext false
+                                        }
+                                        if (anyDecoded && nowTo - lastFrameAt >= 3000L) {
+                                            return@withContext true
+                                        }
+                                        continue
+                                    }
+                                    val n = dp.length
+                                    if (n < 12 || rxBuf[0] != 'X'.code.toByte() || rxBuf[1] != 'V'.code.toByte()) continue
+                                    val fid = ((rxBuf[2].toInt() and 0xFF) shl 8) or (rxBuf[3].toInt() and 0xFF)
+                                    val chunkIdx = rxBuf[4].toInt() and 0xFF
+                                    val totalChunks = rxBuf[5].toInt() and 0xFF
+                                    val payloadLen = ((rxBuf[6].toInt() and 0xFF) shl 8) or (rxBuf[7].toInt() and 0xFF)
+                                    val frameLen = ((rxBuf[8].toInt() and 0xFF) shl 24) or
+                                        ((rxBuf[9].toInt() and 0xFF) shl 16) or
+                                        ((rxBuf[10].toInt() and 0xFF) shl 8) or
+                                        (rxBuf[11].toInt() and 0xFF)
+
+                                    if (totalChunks <= 0 || chunkIdx >= totalChunks || payloadLen <= 0 || 12 + payloadLen > n) continue
+                                    if (frameLen !in 200..350_000) continue
+
+                                    // Newer frameId immediately drops incomplete older frame (zero lag buildup!)
+                                    if (fid != curFrameId) {
+                                        val delta = (fid - curFrameId) and 0xFFFF
+                                        if (curFrameId != -1 && delta > 32768) {
+                                            continue
+                                        }
+                                        curFrameId = fid
+                                        curTotalChunks = totalChunks
+                                        curFrameLen = frameLen
+                                        curBuf = ByteArray(frameLen)
+                                        receivedMask = BooleanArray(totalChunks)
+                                        receivedCount = 0
+                                    }
+
+                                    val offset = chunkIdx * 1380
+                                    if (offset + payloadLen <= curFrameLen && !receivedMask[chunkIdx]) {
+                                        System.arraycopy(rxBuf, 12, curBuf, offset, payloadLen)
+                                        receivedMask[chunkIdx] = true
+                                        receivedCount++
+                                    }
+
+                                    if (receivedCount == curTotalChunks) {
+                                        frameChannel.trySend(curBuf)
+                                        curFrameId = -1
+                                    }
+                                }
+                            } finally {
+                                frameChannel.close()
+                                decoderJob.cancel()
                             }
                             anyDecoded
                         }

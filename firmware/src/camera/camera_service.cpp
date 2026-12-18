@@ -98,8 +98,8 @@ bool CameraService::begin() {
     config.xclk_freq_hz = 20000000;  // 20MHz XCLK: fast sensor readout (10-15 FPS live video) with ISP low-light tuning
     config.pixel_format = PIXFORMAT_JPEG;
     config.frame_size = FRAMESIZE_SVGA;  // 800x600 buffer in PSRAM
-    config.jpeg_quality = 8;
-    config.fb_count = 1;  // Required for deadlock-free dynamic set_framesize() switching
+    config.jpeg_quality = 10;
+    config.fb_count = 2;  // Dual PSRAM frame buffers: DMA captures next frame while Wi-Fi sends current frame!
     config.fb_location = CAMERA_FB_IN_PSRAM;
     config.grab_mode = CAMERA_GRAB_LATEST;
 
@@ -117,6 +117,7 @@ bool CameraService::begin() {
         applyLowLightIsp(s);
         s->set_framesize(s, FRAMESIZE_VGA);
         currentSize_ = FRAMESIZE_VGA;
+        currentQuality_ = 8;
         // Let AEC/AWB converge on initial boot frames
         for (int i = 0; i < 3; ++i) {
             camera_fb_t* warm = esp_camera_fb_get();
@@ -221,7 +222,11 @@ bool CameraService::captureHighResJpeg(std::vector<uint8_t>& outJpeg, bool resto
 
     sensor_t* s = esp_camera_sensor_get();
     if (s) {
-        s->set_quality(s, cfg.jpegQuality > 0 ? cfg.jpegQuality : 8);
+        int hdQ = cfg.jpegQuality > 0 ? cfg.jpegQuality : 8;
+        if (currentQuality_ != hdQ) {
+            s->set_quality(s, hdQ);
+            currentQuality_ = hdQ;
+        }
         if (currentSize_ != want) {
             s->set_framesize(s, want);
             currentSize_ = want;
@@ -286,10 +291,12 @@ bool CameraService::withLiveJpegFrame(const std::function<bool(const uint8_t* da
 
     sensor_t* s = esp_camera_sensor_get();
     if (s) {
+        int wantQ = 18;
         if (!g_video.isRecording()) {
             uint8_t mode = g_config.get().liveStreamMode;
             framesize_t wantSz = (mode == 2) ? FRAMESIZE_VGA : ((mode == 1) ? FRAMESIZE_HVGA : FRAMESIZE_QVGA);
-            int wantQ = (mode == 2) ? 14 : 16;
+            // Compact JPEG quality keeps QVGA to 3-5KB (3-4 UDP packets -> near-zero packet loss!)
+            wantQ = (mode == 2) ? 15 : ((mode == 1) ? 18 : 20);
             if (currentSize_ != wantSz) {
                 s->set_framesize(s, wantSz);
                 currentSize_ = wantSz;
@@ -299,10 +306,14 @@ bool CameraService::withLiveJpegFrame(const std::function<bool(const uint8_t* da
                     delay(15);
                 }
             }
-            s->set_quality(s, wantQ);
         } else {
-            // While AVI is recording in VGA, keep VGA without ping-ponging, with lighter quality for smooth UDP
-            s->set_quality(s, 16);
+            // While AVI is recording in VGA, keep VGA without ping-ponging
+            wantQ = 18;
+        }
+        // Only write I2C quality register when changed (writing every frame stalls sensor VSYNC!)
+        if (currentQuality_ != wantQ) {
+            s->set_quality(s, wantQ);
+            currentQuality_ = wantQ;
         }
     }
 

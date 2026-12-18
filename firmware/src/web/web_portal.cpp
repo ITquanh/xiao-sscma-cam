@@ -222,6 +222,10 @@ static void udpVideoTaskEntry(void*) {
     char ctrlBuf[32];
     uint16_t frameId = 0;
     bool pausedBleHere = false;
+    // PSRAM staging buffer: copy JPEG in <0.1ms and release camera fb IMMEDIATELY so DMA captures next frame in parallel!
+    static constexpr size_t kUdpFrameCap = 96 * 1024;
+    uint8_t* frameBuf = static_cast<uint8_t*>(
+        heap_caps_malloc(kUdpFrameCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 
     while (true) {
         if (!g_power.isWifiActive()) {
@@ -283,40 +287,51 @@ static void udpVideoTaskEntry(void*) {
         uint16_t dstPort = s_udpTargetPort;
         uint16_t fid = ++frameId;
 
-        g_camera.withLiveJpegFrame([&](const uint8_t* data, size_t len) -> bool {
-            if (len == 0 || len > 340000) return false;
+        size_t len = 0;
+        bool copied = false;
+        if (frameBuf) {
+            copied = g_camera.withLiveJpegFrame([&](const uint8_t* data, size_t flen) -> bool {
+                if (!data || flen == 0 || flen > kUdpFrameCap) return false;
+                memcpy(frameBuf, data, flen);
+                len = flen;
+                return true;
+            });
+        }
+        if (copied && len > 0) {
             uint32_t totalChunks = (len + kUdpChunkPayload - 1) / kUdpChunkPayload;
-            if (totalChunks == 0 || totalChunks > 255) return false;
+            if (totalChunks > 0 && totalChunks <= 255) {
+                for (uint32_t ci = 0; ci < totalChunks; ++ci) {
+                    if (!s_udpActive) break;
+                    size_t offset = ci * kUdpChunkPayload;
+                    size_t clen = len - offset;
+                    if (clen > kUdpChunkPayload) clen = kUdpChunkPayload;
 
-            for (uint32_t ci = 0; ci < totalChunks; ++ci) {
-                if (!s_udpActive) return false;
-                size_t offset = ci * kUdpChunkPayload;
-                size_t clen = len - offset;
-                if (clen > kUdpChunkPayload) clen = kUdpChunkPayload;
+                    // 12-byte big-endian 'XV' header
+                    pkt[0] = 'X';
+                    pkt[1] = 'V';
+                    pkt[2] = static_cast<uint8_t>((fid >> 8) & 0xFF);
+                    pkt[3] = static_cast<uint8_t>(fid & 0xFF);
+                    pkt[4] = static_cast<uint8_t>(ci);
+                    pkt[5] = static_cast<uint8_t>(totalChunks);
+                    pkt[6] = static_cast<uint8_t>((clen >> 8) & 0xFF);
+                    pkt[7] = static_cast<uint8_t>(clen & 0xFF);
+                    pkt[8] = static_cast<uint8_t>((len >> 24) & 0xFF);
+                    pkt[9] = static_cast<uint8_t>((len >> 16) & 0xFF);
+                    pkt[10] = static_cast<uint8_t>((len >> 8) & 0xFF);
+                    pkt[11] = static_cast<uint8_t>(len & 0xFF);
+                    memcpy(pkt + 12, frameBuf + offset, clen);
 
-                // 12-byte big-endian 'XV' header
-                pkt[0] = 'X';
-                pkt[1] = 'V';
-                pkt[2] = static_cast<uint8_t>((fid >> 8) & 0xFF);
-                pkt[3] = static_cast<uint8_t>(fid & 0xFF);
-                pkt[4] = static_cast<uint8_t>(ci);
-                pkt[5] = static_cast<uint8_t>(totalChunks);
-                pkt[6] = static_cast<uint8_t>((clen >> 8) & 0xFF);
-                pkt[7] = static_cast<uint8_t>(clen & 0xFF);
-                pkt[8] = static_cast<uint8_t>((len >> 24) & 0xFF);
-                pkt[9] = static_cast<uint8_t>((len >> 16) & 0xFF);
-                pkt[10] = static_cast<uint8_t>((len >> 8) & 0xFF);
-                pkt[11] = static_cast<uint8_t>(len & 0xFF);
-                memcpy(pkt + 12, data + offset, clen);
-
-                s_videoUdp.beginPacket(dstIp, dstPort);
-                s_videoUdp.write(pkt, 12 + clen);
-                s_videoUdp.endPacket();
-                vTaskDelay(pdMS_TO_TICKS(1));  // Fast 1ms pacing (only 2-3 packets per QVGA frame!)
+                    s_videoUdp.beginPacket(dstIp, dstPort);
+                    s_videoUdp.write(pkt, 12 + clen);
+                    s_videoUdp.endPacket();
+                    // Pace lightly every 3 packets so lwIP TX queue stays fed without 1ms/pkt stall
+                    if ((ci % 3) == 2) {
+                        vTaskDelay(pdMS_TO_TICKS(1));
+                    }
+                }
             }
-            return true;
-        });
-        vTaskDelay(pdMS_TO_TICKS(2));
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
 

@@ -43,7 +43,7 @@
 #define AUDIO_CHANNELS    1
 
 // Default device identifiers
-#define FW_VERSION        "1.0.0"
+#define FW_VERSION        "1.1.0"
 #define HW_MODEL          "XIAO-ESP32S3-Sense"
 #define DEFAULT_BLE_NAME  "XIAO-AI-Cam"
 #define DEFAULT_AP_SSID   "XIAO-AI-Cam"

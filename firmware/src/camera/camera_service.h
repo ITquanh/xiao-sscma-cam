@@ -40,6 +40,7 @@ private:
     SemaphoreHandle_t mutex_ = nullptr;
     bool initialized_ = false;
     framesize_t currentSize_ = FRAMESIZE_SVGA;
+    int currentQuality_ = -1;
     uint8_t* rgbPsramBuf_ = nullptr;
     static constexpr size_t kRgbBufBytes = 320 * 240 * 2;  // enough for 240x240 or 320x240 RGB565
 };

@@ -71,7 +71,7 @@
 
 ## 📦 免编译成品一键下载（推荐小白直接上手）
 
-所有预编译安装包均已托管在 [**GitHub Releases v1.0.0**](https://github.com/ITquanh/xiao-sscma-cam/releases/tag/v1.0.0)（100% 纯净无内置个人密钥）：
+所有预编译安装包均已托管在 [**GitHub Releases v1.1.0**](https://github.com/ITquanh/xiao-sscma-cam/releases/tag/v1.1.0)（100% 纯净无内置个人密钥）：
 
 > **💡 两个固件怎么选？（只需二选一，不要两个都刷！）**
 > - **首次用 USB 烧录（推荐大多数人）** → 只下载 **`full-merged-0x0.bin`**，一条命令从 `0x0` **一次性烧录完成**（已合并 Bootloader + 8MB 分区表 + 主程序），**不用管 `ota-firmware.bin`**。
@@ -79,9 +79,9 @@
 
 | 文件名 | 适用场景 | 直接下载 |
 | :--- | :--- | :---: |
-| **`xiao-ai-cam-v1.0.0-android.apk`** | Android 配套 App 安装包（Android 8.0+，手机直接安装） | [⬇️ 下载 APK](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-android.apk) |
-| **`xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin`** | **✅ 首次 USB 一次性全量烧录包**（含 Bootloader + 8MB 分区表 + 主固件，偏移 `0x0` 一次搞定） | [⬇️ 下载全量固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin) |
-| **`xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin`** | **📶 后续免插线 OTA 升级包**（仅用于 App 内「设置 → Wi-Fi OTA 无线升级」，首次刷机不需要） | [⬇️ 下载 OTA 固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.0.0/xiao-ai-cam-v1.0.0-esp32s3-ota-firmware.bin) |
+| **`xiao-ai-cam-v1.1.0-android.apk`** | Android 配套 App 安装包（Android 8.0+，手机直接安装） | [⬇️ 下载 APK](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.1.0/xiao-ai-cam-v1.1.0-android.apk) |
+| **`xiao-ai-cam-v1.1.0-esp32s3-full-merged-0x0.bin`** | **✅ 首次 USB 一次性全量烧录包**（含 Bootloader + 8MB 分区表 + 主固件，偏移 `0x0` 一次搞定） | [⬇️ 下载全量固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.1.0/xiao-ai-cam-v1.1.0-esp32s3-full-merged-0x0.bin) |
+| **`xiao-ai-cam-v1.1.0-esp32s3-ota-firmware.bin`** | **📶 后续免插线 OTA 升级包**（仅用于 App 内「设置 → Wi-Fi OTA 无线升级」，首次刷机不需要） | [⬇️ 下载 OTA 固件](https://github.com/ITquanh/xiao-sscma-cam/releases/download/v1.1.0/xiao-ai-cam-v1.1.0-esp32s3-ota-firmware.bin) |
 
 ### 🧭 4 步快速上手指南（免编译）
 
@@ -89,11 +89,11 @@
 2. **一次性刷入全量固件**（二选一，只需 `full-merged-0x0.bin`）：
    - **方法 A（命令行 `esptool`）**：将全量固件烧录到 `0x0`（串口号按实际替换，如 `COM3` 或 `/dev/ttyACM0`）：
      ```bash
-     esptool --chip esp32s3 --port COM3 --baud 460800 --after hard-reset write-flash 0x0 xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin
+     esptool --chip esp32s3 --port COM3 --baud 460800 --after hard-reset write-flash 0x0 xiao-ai-cam-v1.1.0-esp32s3-full-merged-0x0.bin
      ```
-   - **方法 B（浏览器免装软件）**：Chrome/Edge 打开 [ESP Web Tool](https://espressif.github.io/esptool-js/) → 连接串口 → Offset 填 **`0x0`** → 选择 `xiao-ai-cam-v1.0.0-esp32s3-full-merged-0x0.bin` → 点击 **Program**。
+   - **方法 B（浏览器免装软件）**：Chrome/Edge 打开 [ESP Web Tool](https://espressif.github.io/esptool-js/) → 连接串口 → Offset 填 **`0x0`** → 选择 `xiao-ai-cam-v1.1.0-esp32s3-full-merged-0x0.bin` → 点击 **Program**。
 3. **安装并配对 Android App**：
-   - 手机下载安装 `xiao-ai-cam-v1.0.0-android.apk`，授予蓝牙与麦克风权限。
+   - 手机下载安装 `xiao-ai-cam-v1.1.0-android.apk`，授予蓝牙与麦克风权限。
    - 打开 App 首页点击 **「蓝牙连接」**，选择 `XIAO-AI-Cam`，使用初始认证口令 **`123456`** 完成安全配对与 HMAC 认证（连上后建议在「设置」页修改口令）。
 4. **蓝牙配网 & 开启 AI / 同声传译**：
    - 在 App **「设置」** 填入家庭 2.4GHz Wi-Fi 名称和密码，点 **「通过蓝牙直接配网」**，联网后设备局域网 IP 会自动同步到首页。
