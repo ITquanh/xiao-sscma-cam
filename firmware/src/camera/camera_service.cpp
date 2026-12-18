@@ -99,7 +99,7 @@ bool CameraService::begin() {
     config.pixel_format = PIXFORMAT_JPEG;
     config.frame_size = FRAMESIZE_SVGA;  // 800x600 buffer in PSRAM
     config.jpeg_quality = 10;
-    config.fb_count = 2;  // Dual PSRAM frame buffers: DMA captures next frame while Wi-Fi sends current frame!
+    config.fb_count = 1;  // Mandatory on ESP32-S3 for deadlock-free dynamic set_framesize() switching!
     config.fb_location = CAMERA_FB_IN_PSRAM;
     config.grab_mode = CAMERA_GRAB_LATEST;
 
